@@ -49,11 +49,11 @@ export function conversationStatus(c: ConversationSummary, running: boolean, cur
   ].filter(Boolean).join(' · ') || '对话'
 }
 
-export function conversationKey(key: string, index: number, count: number, modified: boolean): { index: number } | { open: number } | { delete: number } | { close: true } | null {
+export function conversationKey(key: string, index: number, count: number, modified: boolean, query = ''): { index: number } | { open: number } | { delete: number } | { close: true } | null {
   if (key === 'Escape') return { close: true }
   if (key === 'ArrowDown' || key === 'ArrowUp') return { index: Math.max(0, Math.min(count - 1, index + (key === 'ArrowDown' ? 1 : -1))) }
   if (count > 0 && key === 'Enter') return { open: index }
-  if (count > 0 && key === 'Backspace' && modified) return { delete: index }
+  if (count > 0 && key === 'Backspace' && modified && !query) return { delete: index }
   return null
 }
 
@@ -98,12 +98,13 @@ export function ConversationPopover({ conversations, currentId, running, open, e
   const finishEdit = (): void => {
     if (edit?.title.trim()) onRename(edit.id, edit.title.trim())
     setEdit(null)
+    requestAnimationFrame(() => searchRef.current?.focus())
   }
   const keyDown = (e: React.KeyboardEvent): void => {
     if (edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return }
     if (e.target !== searchRef.current) return
-    const action = conversationKey(e.key, Math.min(active, flat.length - 1), flat.length, e.metaKey || e.ctrlKey)
+    const action = conversationKey(e.key, Math.min(active, flat.length - 1), flat.length, e.metaKey || e.ctrlKey, query)
     if (!action) return
     e.preventDefault()
     if ('close' in action) onClose()
@@ -134,7 +135,7 @@ export function ConversationPopover({ conversations, currentId, running, open, e
                       onKeyDown={(e) => {
                         e.stopPropagation()
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing) finishEdit()
-                        if (e.key === 'Escape') setEdit(null)
+                        if (e.key === 'Escape') { setEdit(null); requestAnimationFrame(() => searchRef.current?.focus()) }
                       }}
                     />
                   ) : (

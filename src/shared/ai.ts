@@ -120,6 +120,8 @@ export interface AiConfigView extends AiConfig {
   canPersistKey: boolean
   /** Whether the configured model accepts image input. */
   canAttachImages: boolean
+  /** Providers whose saved keys could not be moved to memory during this save. */
+  keyWarning?: string
 }
 
 export const ATTACH_LIMITS = { fileCount: 7, imageCount: 4, fileCountPerMessage: 3, imageInputBytes: 12 * 1024 * 1024, imageOutputBytes: 3_740_000, textInputBytes: 1024 * 1024, textOutputBytes: 200 * 1024, textTotalBytes: 400 * 1024, payloadBytes: 12 * 1024 * 1024, pendingPerAccount: 8, pendingGlobal: 32, pendingTtlMs: 600_000, imageSidePx: 8000, imagePixels: 40_000_000, imageOutputSidePx: 1568, thumbnailSidePx: 256, thumbnailBytes: 60 * 1024 } as const

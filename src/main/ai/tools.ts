@@ -302,12 +302,18 @@ const queryLogs = defineTool({
     )) as Any
     const deadline = Date.now() + QUERY_LOGS_TIMEOUT_MS
     let r: Any
-    for (;;) {
-      await sleep(1000, signal)
-      r = await ctx.call('logs', 'GetQueryResults', { queryId }, region, signal)
-      if (!['Scheduled', 'Running'].includes(r.status) || Date.now() > deadline) break
+    let timedOut = false
+    try {
+      for (;;) {
+        await sleep(1000, signal)
+        r = await ctx.call('logs', 'GetQueryResults', { queryId }, region, signal)
+        if (!['Scheduled', 'Running'].includes(r.status) || Date.now() > deadline) break
+      }
+      timedOut = ['Scheduled', 'Running'].includes(r.status)
+    } catch (error) {
+      await ctx.call('logs', 'StopQuery', { queryId }, region).catch(() => {})
+      throw error
     }
-    const timedOut = ['Scheduled', 'Running'].includes(r.status)
     // Leaving it running would keep scanning (and billing) after we stopped listening.
     if (timedOut) await ctx.call('logs', 'StopQuery', { queryId }, region).catch(() => {})
     const rows = (r.results ?? []).map((row: Any[]) =>

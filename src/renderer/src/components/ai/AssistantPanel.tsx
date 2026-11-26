@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ATTACH_LIMITS,
   BEDROCK_PROVIDER_ID,
@@ -32,12 +32,13 @@ import { ConversationPopover } from './ConversationPopover'
 import { canSendText, submitText, type LocalCommand } from './commands'
 import { EmptyState } from './EmptyState'
 import { Markdown } from './Markdown'
-import { editKey, fromUserIndex, isOlder, MessageActions, MessageFailure, panelEscapeStops, truncatesChanges, turnActionsAt } from './MessageActions'
-import { cardDisabledState, liveStatus, pendingDecisionCount, regenerationOrdinal, regenerationPreview, resultChange, restoreQueuedDraft, removeQueuedPreview, mergeQueuedResources, invalidatesHistoryReload, historyConversationDeleted, modelWaitingText } from './panelLogic'
+import { editKey, MessageActions, MessageFailure, panelEscapeStops, truncatesChanges } from './MessageActions'
+import { cardDisabledState, liveStatus, pendingDecisionCount, regenerationOrdinal, regenerationPreview, resultChanges, restoreQueuedDraft, removeQueuedPreview, mergeQueuedResources, invalidatesHistoryReload, historyConversationDeleted, modelWaitingText, mergeRunning, shouldFollowScroll, itemPositions, flushPendingDelta, forgetDraftScope } from './panelLogic'
 import type { Block } from '../../../../shared/cards'
 import { PageChip } from './PageChip'
 import { ProposalCard } from './ProposalCard'
 import { QuickReplies } from './QuickReplies'
+import { isMac, modifier } from '../../platform'
 
 export const PANEL_MIN_WIDTH = 320
 export const PANEL_MAX_WIDTH = 640
@@ -61,6 +62,42 @@ interface Props {
 }
 
 const ai = window.api.ai
+const drafts = draftStore()
+const savedResourceDrafts = new Map<string, ResourceCandidate[]>()
+const savedAttachmentDrafts = new Map<string, AttachmentChip[]>()
+const savedKnownAttachments = new Map<string, { chip: AttachmentChip; accountId: string }>()
+const savedLastByAccount = new Map<string, string | null>()
+export function clearPanelDrafts(accountId?: string): void {
+  if (accountId === undefined) {
+    drafts.clear()
+    savedResourceDrafts.clear()
+    savedAttachmentDrafts.clear()
+    savedKnownAttachments.clear()
+    savedLastByAccount.clear()
+    return
+  }
+  drafts.deletePrefix(`${accountId}/`)
+  for (const scope of savedResourceDrafts.keys()) if (scope.startsWith(`${accountId}/`)) {
+    savedResourceDrafts.delete(scope)
+    savedAttachmentDrafts.delete(scope)
+  }
+  for (const scope of savedAttachmentDrafts.keys()) if (scope.startsWith(`${accountId}/`)) {
+    drafts.delete(scope)
+    savedAttachmentDrafts.delete(scope)
+  }
+  for (const [id, known] of savedKnownAttachments) if (known.accountId === accountId) savedKnownAttachments.delete(id)
+  savedLastByAccount.delete(accountId)
+}
+
+function Thinking({ status }: { status?: { status: 'waiting' | 'retrying' | 'received'; startedAt: number } }): React.JSX.Element {
+  const [clock, setClock] = useState(() => ({ now: Date.now(), previous: Date.now() - 1000 }))
+  useEffect(() => {
+    const timer = setInterval(() => setClock((current) => ({ now: Date.now(), previous: current.now })), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const text = modelWaitingText(status, clock.now, clock.previous)
+  return <div className="ai-thinking"><span className="spinner" aria-hidden="true" /><span aria-hidden="true">{text.visual}</span><span className="sr-only" aria-live="polite">{text.announcement}</span></div>
+}
 
 /** Right-hand chat panel. A sibling of the console column, so the native console view narrows instead of covering it. */
 export function AssistantPanel({ account, config, width, onResize, onOpenSettings, onOpenAudit, onConfig, onClose, onSetAllowWrite, focusToken, pageKey }: Props): React.JSX.Element {
@@ -73,12 +110,11 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
   // Conversations with a run in flight; runs keep going when the panel switches away.
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   const [modelStatus, setModelStatus] = useState<ReadonlyMap<string, { status: 'waiting' | 'retrying' | 'received'; startedAt: number }>>(new Map())
-  const [clock, setClock] = useState(() => ({ now: Date.now(), previous: Date.now() - 1000 }))
   const [notice, setNotice] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<AttachmentChip[]>([])
-  const attachmentDrafts = useRef(new Map<string, AttachmentChip[]>())
-  const knownAttachments = useRef(new Map<string, { chip: AttachmentChip; accountId: string }>())
+  const attachmentDrafts = useRef(savedAttachmentDrafts)
+  const knownAttachments = useRef(savedKnownAttachments)
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null)
   const [attachmentAnnouncement, setAttachmentAnnouncement] = useState('')
   const imageConversion = useRef(Promise.resolve())
@@ -93,8 +129,7 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
   const [searchResults, setSearchResults] = useState<ConversationSearchResult[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [viewScope, setViewScope] = useState(() => draftKey(account?.id ?? null, null))
-  const [drafts] = useState(draftStore)
-  const resourceDrafts = useRef(new Map<string, ResourceCandidate[]>())
+  const resourceDrafts = useRef(savedResourceDrafts)
   const failedNotices = useRef(new Map<string, string>())
   // The configured provider's catalog, for the model chip.
   const [models, setModels] = useState<AiModelInfo[]>([])
@@ -123,18 +158,16 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
   const titleRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const stickRef = useRef(true)
+  const lastTop = useRef(0)
+  const pendingDelta = useRef('')
+  const deltaFrame = useRef(0)
   const currentRef = useRef<string | null>(null)
   const eventVersions = useRef(new Map<string, number>())
   const accountRef = useRef<string | null>(null)
   /** Last conversation shown per account, so switching accounts and back returns to it. */
-  const lastByAccount = useRef(new Map<string, string | null>())
+  const lastByAccount = useRef(savedLastByAccount)
 
   const accountId = account?.id ?? null
-  useEffect(() => {
-    if (!running.size) return
-    const timer = setInterval(() => setClock((current) => ({ now: Date.now(), previous: current.now })), 1000)
-    return () => clearInterval(timer)
-  }, [running])
   const closeConversations = (): void => {
     setConversationsOpen(false)
     setEditTarget(null)
@@ -144,6 +177,8 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
   const scope = draftKey(accountId, conversationId)
   currentRef.current = scope
   const { items: visibleItems, input: visibleInput } = scopedContent(scope, viewScope, items, input)
+  const positions = useMemo(() => itemPositions(visibleItems), [visibleItems])
+  const changes = useMemo(() => resultChanges(visibleItems), [visibleItems])
   const visibleConversations = conversationsAccount === accountId ? conversations : []
   const ready = aiReady(config)
   const busy = conversationId !== null && running.has(conversationId)
@@ -249,7 +284,6 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
     if (chip.id) knownAttachments.current.delete(chip.id)
     announceAttachment('已移除')
   }
-  const waitText = modelWaitingText(conversationId ? modelStatus.get(conversationId) : undefined, clock.now, clock.previous)
   const hasPendingDecision = visibleItems.some((item) =>
     item.kind === 'approval' && item.approval.state === 'pending' || item.kind === 'proposal' && item.proposal.state === 'pending'
   )
@@ -265,7 +299,7 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (!panelRef.current?.contains(document.activeElement) || e.altKey || !e.shiftKey || !(window.api.platform === 'darwin' ? e.metaKey : e.ctrlKey)) return
+      if (!panelRef.current?.contains(document.activeElement) || e.altKey || !e.shiftKey || !(isMac ? e.metaKey : e.ctrlKey)) return
       if ((e.key.toLowerCase() === 'k' || e.code === 'KeyK') && !e.isComposing) {
         e.preventDefault()
         e.stopPropagation()
@@ -278,7 +312,9 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
 
   const loadConversation = useCallback(async (accId: string, id: string | null) => {
     const target = draftKey(accId, id)
-    if (currentRef.current === draftKey(accId, null) && target !== currentRef.current) discardScope(currentRef.current)
+    pendingDelta.current = ''
+    cancelAnimationFrame(deltaFrame.current)
+    deltaFrame.current = 0
     currentRef.current = target
     setConversationId(id)
     setViewScope(target)
@@ -326,13 +362,17 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
 
   const refreshList = useCallback(async (accId: string): Promise<ConversationSummary[]> => {
     const list = await ai.conversations(accId)
-    if (accountRef.current === accId) { setConversations(list); setConversationsAccount(accId) }
+    if (accountRef.current === accId) { setConversations(list); setConversationsAccount(accId); setRunning((current) => mergeRunning(current, list)) }
     return list
   }, [])
+  useEffect(() => () => cancelAnimationFrame(deltaFrame.current), [])
 
   // Each account has its own conversations.
   useEffect(() => {
     const target = draftKey(accountId, null)
+    pendingDelta.current = ''
+    cancelAnimationFrame(deltaFrame.current)
+    deltaFrame.current = 0
     currentRef.current = target
     setConversationId(null)
     setViewScope(target)
@@ -395,6 +435,13 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
       ai.onEvent(({ accountId: acc, conversationId: id, runId, event }) => {
         if (invalidatesHistoryReload(runId, event.type)) eventVersions.current.set(id, (eventVersions.current.get(id) ?? 0) + 1)
         if (event.type === 'done') {
+          if (draftKey(acc, id) === currentRef.current) {
+            const text = pendingDelta.current
+            pendingDelta.current = ''
+            cancelAnimationFrame(deltaFrame.current)
+            deltaFrame.current = 0
+            if (text) setItems((prev) => flushPendingDelta(prev, text, event))
+          }
           setModelStatus((prev) => { const next = new Map(prev); next.delete(id); return next })
           const version = eventVersions.current.get(id) ?? 0
           setRunning((prev) => {
@@ -464,9 +511,27 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
         if (event.type === 'usage') setMonth(event.month)
         if (draftKey(acc, id) !== currentRef.current) return
         if (event.type === 'usage') setUsage(event.usage)
-        else setItems((prev) => event.type === 'note' && regeneratingRef.current && prev.at(-1)?.kind === 'user'
-          ? [...prev.slice(0, -1), { kind: 'note', text: event.text }, prev.at(-1)!]
-          : applyEvent(prev, event))
+        else if (event.type === 'text-delta') {
+          pendingDelta.current += event.text
+          const target = draftKey(acc, id)
+          if (!deltaFrame.current) deltaFrame.current = requestAnimationFrame(() => {
+            deltaFrame.current = 0
+            const text = pendingDelta.current
+            pendingDelta.current = ''
+            if (text && currentRef.current === target) setItems((prev) => applyEvent(prev, { type: 'text-delta', text }))
+          })
+        } else {
+          const text = pendingDelta.current
+          pendingDelta.current = ''
+          cancelAnimationFrame(deltaFrame.current)
+          deltaFrame.current = 0
+          setItems((prev) => {
+          const before = flushPendingDelta(prev, text, { type: 'done' })
+          return event.type === 'note' && regeneratingRef.current && before.at(-1)?.kind === 'user'
+            ? [...before.slice(0, -1), { kind: 'note', text: event.text }, before.at(-1)!]
+            : applyEvent(before, event)
+          })
+        }
       }),
     [accountId, refreshList, loadConversation]
   )
@@ -667,6 +732,7 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
     try {
       await ai.delete(accountId, id)
       discardScope(draftKey(accountId, id))
+      forgetDraftScope(drafts, resourceDrafts.current, draftKey(accountId, id))
       await refreshList(accountId)
       if (id === conversationId) void loadConversation(accountId, null)
     } catch (err) {
@@ -676,10 +742,14 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
 
   const clearAll = async (): Promise<void> => {
     if (!accountId || !account || !confirm(`删除「${account.name}」的全部 AI 对话？`)) return
-    await ai.clear(accountId)
-    for (const key of attachmentDrafts.current.keys()) if (key.startsWith(`${accountId}/`)) discardScope(key)
-    await refreshList(accountId)
-    void loadConversation(accountId, null)
+    try {
+      await ai.clear(accountId)
+      for (const key of attachmentDrafts.current.keys()) if (key.startsWith(`${accountId}/`)) discardScope(key)
+      drafts.deletePrefix(`${accountId}/`)
+      for (const key of resourceDrafts.current.keys()) if (key.startsWith(`${accountId}/`)) resourceDrafts.current.delete(key)
+      await refreshList(accountId)
+      void loadConversation(accountId, null)
+    } catch (err) { setNotice(ipcError(err)) }
   }
 
   const rename = async (id: string, title: string): Promise<void> => {
@@ -727,9 +797,9 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
     handle.addEventListener('pointerup', up)
   }
 
-  const openLink = (url: string): void => {
-    if (accountId) void ai.openLink(accountId, url)
-  }
+  const openLink = useCallback((url: string): void => {
+    if (accountId) void ai.openLink(accountId, url).catch((err) => setNotice(ipcError(err)))
+  }, [accountId])
 
   const cardAction = async (cardId: string, actionId: string, rowId?: string, values?: FormValues): Promise<CardActionResult> => {
     if (!accountId || !conversationId) return { ok: false, error: '对话不存在' }
@@ -838,6 +908,9 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
         role="separator"
         aria-orientation="vertical"
         aria-label="调整面板宽度"
+        aria-valuenow={width}
+        aria-valuemin={PANEL_MIN_WIDTH}
+        aria-valuemax={PANEL_MAX_WIDTH}
         tabIndex={0}
         onPointerDown={startResize}
         onKeyDown={(e) => {
@@ -902,9 +975,10 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
         onScroll={(e) => {
           const el = e.currentTarget
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-          if (gap < 60) stickRef.current = true
-          else if (Date.now() - userScrollRef.current < 400) stickRef.current = false
-          else if (stickRef.current) scrollToEnd()
+          if (el.scrollTop < lastTop.current - 1) stickRef.current = false
+          else if (Date.now() - userScrollRef.current < 400 && gap >= 60) stickRef.current = false
+          else stickRef.current = shouldFollowScroll(stickRef.current, lastTop.current, el.scrollTop, gap)
+          lastTop.current = el.scrollTop
         }}
       >
         {!account ? (
@@ -935,17 +1009,17 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
           />
         ) : (
           groupTools(visibleItems).map((item, i) => {
-            const index = visibleItems.indexOf(Array.isArray(item) ? item[0] : item)
+            const index = positions.index.get(Array.isArray(item) ? item[0] : item) ?? i
             const tail = index + (Array.isArray(item) ? item.length - 1 : 0)
-            const actions = turnActionsAt(visibleItems, tail)
-            const user = visibleItems[fromUserIndex(visibleItems, index)]
+            const actions = positions.actions.get(tail)
+            const user = visibleItems[positions.user[index]]
             return <Fragment key={Array.isArray(item) ? item[0].id : item.kind === 'card' || item.kind === 'proposal' || item.kind === 'approval' ? item.id : i}>
               {Array.isArray(item) ? <ActivityGroup tools={item} /> : <Item
                 item={item}
-                resultChange={item.kind === 'card' ? resultChange(visibleItems, item.id) : null}
+                resultChange={item.kind === 'card' ? changes.get(item.id) ?? null : null}
                 index={index}
-                older={isOlder(visibleItems, index)}
-                userIndex={fromUserIndex(visibleItems, index)}
+                older={positions.older[index]}
+                userIndex={positions.user[index]}
                 retryable={user?.kind === 'user' && regenerationOrdinal(user) !== null}
                 actionsDisabled={actionsDisabled}
                 cardDisabled={cardDisabled}
@@ -976,11 +1050,7 @@ export function AssistantPanel({ account, config, width, onResize, onOpenSetting
         {replies && <QuickReplies options={replies.options} disabled={attachments.some((a) => a.state === 'preparing')} onSend={(text) => void send(text)} />}
         {/* Not while paused on an approval: the Activity line and the status line already say the run waits for the user. */}
         {busy && pendingCalls.length === 0 && visibleItems[visibleItems.length - 1]?.kind !== 'assistant' && visibleItems[visibleItems.length - 1]?.kind !== 'replies' && (
-          <div className="ai-thinking">
-            <span className="spinner" aria-hidden="true" />
-            <span aria-hidden="true">{waitText.visual}</span>
-            <span className="sr-only" aria-live="polite">{waitText.announcement}</span>
-          </div>
+          <Thinking status={conversationId ? modelStatus.get(conversationId) : undefined} />
         )}
         {notice && !(account && ready && config) && <div className="ai-notice">{notice}</div>}
       </div>
@@ -1097,7 +1167,7 @@ interface ItemProps {
   accountColor: string
 }
 
-export function Item({ item, resultChange: change, index, userIndex, retryable, actionsDisabled, cardDisabled, editing, editText, editResources, editAttachments, accountId = '', conversationId = null, onEditText, onRemoveEditResource, onRemoveEditAttachment, onEdit, onCancelEdit, onRegenerate, onCopy, onOpenModel, older, onLink, onCardAction, onProposal, onApproval, accountColor }: ItemProps): React.JSX.Element | null {
+export const Item = function Item({ item, resultChange: change, index, userIndex, retryable, actionsDisabled, cardDisabled, editing, editText, editResources, editAttachments, accountId = '', conversationId = null, onEditText, onRemoveEditResource, onRemoveEditAttachment, onEdit, onCancelEdit, onRegenerate, onCopy, onOpenModel, older, onLink, onCardAction, onProposal, onApproval, accountColor }: ItemProps): React.JSX.Element | null {
   if (item.kind === 'user') {
     return (
       <div className="ai-user-turn">
@@ -1106,7 +1176,7 @@ export function Item({ item, resultChange: change, index, userIndex, retryable, 
             const action = editKey(e.key, e.metaKey || e.ctrlKey, e.shiftKey, e.nativeEvent.isComposing)
             if (action) { e.preventDefault(); if (action === 'cancel') onCancelEdit(); else if (editText.trim()) onRegenerate(index, editText) }
           }} />
-          <div><button type="button" disabled={actionsDisabled || !editText.trim()} onClick={() => onRegenerate(index, editText)}>发送修改</button><button type="button" onClick={onCancelEdit}>取消</button><span>⌘↵ 发送 · Esc 取消</span></div>
+          <div><button type="button" disabled={actionsDisabled || !editText.trim()} onClick={() => onRegenerate(index, editText)}>发送修改</button><button type="button" onClick={onCancelEdit}>取消</button><span>{modifier}↵ 发送 · Esc 取消</span></div>
         </div> : <div className="ai-msg user">{item.text}</div>}
         {(editing ? editResources : item.resources)?.length ? <div className="ai-msg-resources" aria-label="引用的资源">{(editing ? editResources : item.resources)!.map((r) => <span key={`${r.type}/${r.region}/${r.id}`} className="ai-chip">{r.label} · {r.id} · {r.region}{editing && <button type="button" aria-label={`移除资源引用：${r.label}`} onClick={() => onRemoveEditResource?.(r)}>×</button>}</span>)}</div> : null}
         {(editing ? editAttachments : item.attachments)?.length ? <MessageAttachments accountId={accountId} conversationId={conversationId} attachments={(editing ? editAttachments : item.attachments)!} editing={editing} onRemove={onRemoveEditAttachment} onCopy={onCopy} /> : null}

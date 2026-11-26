@@ -23,7 +23,6 @@ const STATE_NOTE: Record<Exclude<CardState, 'active'>, string> = {
 
 interface Props {
   disabled?: boolean
-  pendingProposal?: boolean
   card: Card
   /** reply / open-console, through main. */
   onAction: (actionId: string, rowId?: string, values?: FormValues) => Promise<CardActionResult>
@@ -34,7 +33,6 @@ interface Props {
 
 /** What the blocks need from the card. */
 interface Ctx {
-  pendingProposal: boolean
   live: boolean
   blocked: boolean
   system: boolean
@@ -55,7 +53,7 @@ export function CardSkeleton(): React.JSX.Element {
   )
 }
 
-export function CardView({ card, disabled, pendingProposal = false, onAction, onLink, accountColor }: Props): React.JSX.Element {
+export function CardView({ card, disabled, onAction, onLink, accountColor }: Props): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -84,7 +82,7 @@ export function CardView({ card, disabled, pendingProposal = false, onAction, on
       .finally(() => setBusy(false))
   }
   const system = card.origin === 'system'
-  const ctx: Ctx = { live: state === 'active' && !busy && !disabled, blocked: Boolean(disabled), pendingProposal, system, actions: new Map(actions.map((a) => [a.id, a])), run, copy, copied, onLink }
+  const ctx: Ctx = { live: state === 'active' && !busy && !disabled, blocked: Boolean(disabled), system, actions: new Map(actions.map((a) => [a.id, a])), run, copy, copied, onLink }
 
   return (
     <section

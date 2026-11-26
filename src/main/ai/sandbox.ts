@@ -142,9 +142,11 @@ export async function runScript(code: string, aws: ScriptAws, opts: { signal?: A
       const m = raw as Record<string, unknown>
       if (m.type === 'ready' && !ready) { clock.start(); ready = true; clearTimeout(startup) }
       if (m.type === 'log' && typeof m.line === 'string' && logs.length < MAX_LOG_LINES && logChars < limits.logChars) {
-        const line = m.line.slice(0, limits.logChars - logChars)
+        const remaining = limits.logChars - logChars
+        const line = m.line.endsWith('…（日志已截断）') && m.line.length <= remaining + 20
+          ? m.line : m.line.slice(0, remaining)
         logs.push(line)
-        logChars += line.length
+        logChars += Math.min(line.length, remaining)
       }
       if (m.type === 'enter' && !busy) { busy = true; busySince = Date.now() }
       if (m.type === 'yield' && busy) {

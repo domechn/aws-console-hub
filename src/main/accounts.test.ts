@@ -45,6 +45,14 @@ describe('AccountStore', () => {
     expect(jump.command).toBeUndefined()
   })
 
+  it('rejects non-string identity fields before saving', () => {
+    const store = new AccountStore()
+    for (const field of ['accountId', 'role', 'defaultRegion'] as const) {
+      expect(() => store.save({ kind: 'base', ...fields, command: 'helper', [field]: ['safe'] })).toThrow()
+    }
+    expect(store.list()).toHaveLength(0)
+  })
+
   it('lets a migrated account be fixed by setting its command', () => {
     fs.writeFileSync(file, JSON.stringify([{ id: 'old', kind: 'legacy-kind', name: 'old', ...fields, color: '#fff' }]))
     const store = new AccountStore()

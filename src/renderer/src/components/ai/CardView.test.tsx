@@ -94,7 +94,7 @@ describe('CardView', () => {
         exposure: { level: 'unknown', who: [] }, reversibility: { level: 'unknown', how: '' },
         risk: { level: 'high', reasons: [] }, uncertainties: ['未查到依赖'], confidence: 'low'
       }
-    }] })} pendingProposal onAction={async () => ({ ok: true })} onLink={() => {}} />)
+    }] })} onAction={async () => ({ ok: true })} onLink={() => {}} />)
     expect(pending).toContain('<details class="ai-analysis-inferences"><summary')
     expect(pending).toContain('<details class="ai-analysis-uncertain"><summary')
     expect(pending).toContain('推断 · 1 项')

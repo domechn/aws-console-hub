@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AUDIT_RETENTION_LIMITS, DELETE_AUDIT_PHRASE, type AiBudget, type AiConfig, type AiConfigView, type ConversationRetention, type MonthUsage, type SessionAllowView } from '../../../../shared/ai'
 import { formatUsage, ipcError } from '../../ai'
 
@@ -21,6 +21,12 @@ const retentionOf = (v: string): ConversationRetention => (v === 'forever' ? nul
 
 const ai = window.api.ai
 
+export function parseBudgetAmount(value: string, scale = 1): number | null | undefined {
+  if (!value.trim()) return null
+  const amount = Number(value)
+  return Number.isFinite(amount) && amount > 0 && Number.isFinite(amount * scale) ? amount * scale : undefined
+}
+
 /**
  * Usage and budget, retention, the audit viewer, and deleting all AI data. Each field saves on its own (no provider
  * needed), so the data controls work before the assistant is set up.
@@ -28,6 +34,10 @@ const ai = window.api.ai
 export function AiDataSettings({ config, onConfig, onOpenAudit, onDataDeleted }: Props): React.JSX.Element {
   const [month, setMonth] = useState<MonthUsage | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [budgetError, setBudgetError] = useState<string | null>(null)
+  const latest = useRef(config)
+  const saveQueue = useRef(Promise.resolve())
+  useEffect(() => { latest.current = config }, [config])
   const [auditDays, setAuditDays] = useState('')
   const [scriptMinutes, setScriptMinutes] = useState('')
   const [tokens, setTokens] = useState('')
@@ -50,16 +60,27 @@ export function AiDataSettings({ config, onConfig, onOpenAudit, onDataDeleted }:
     setUsd(config.budget.monthlyUsd ? String(config.budget.monthlyUsd) : '')
   }, [config])
 
-  const save = async (input: Partial<AiConfig>): Promise<void> => {
+  const save = async (input: Partial<AiConfig> | (() => Partial<AiConfig>)): Promise<void> => {
     setError(null)
     try {
-      onConfig(await ai.saveConfig(input))
+      const task = saveQueue.current.then(async () => {
+        const saved = await ai.saveConfig(typeof input === 'function' ? input() : input)
+        latest.current = saved
+        onConfig(saved)
+      })
+      saveQueue.current = task.then(() => {}, () => {})
+      await task
     } catch (err) {
       setError(ipcError(err))
     }
   }
-  const budget = (patch: Partial<AiBudget>): Promise<void> => save({ budget: { ...(config?.budget ?? { monthlyTokens: null, monthlyUsd: null, block: false }), ...patch } })
-  const positive = (v: string, scale = 1): number | null => (v.trim() && Number(v) > 0 ? Number(v) * scale : null)
+  const budget = (patch: Partial<AiBudget>): Promise<void> => save(() => ({ budget: { ...(latest.current?.budget ?? { monthlyTokens: null, monthlyUsd: null, block: false }), ...patch } }))
+  const saveAmount = (value: string, key: 'monthlyTokens' | 'monthlyUsd', scale = 1): void => {
+    const parsed = parseBudgetAmount(value, scale)
+    if (parsed === undefined) { setBudgetError('请输入有效的正数，留空表示不限'); return }
+    setBudgetError(null)
+    void budget({ [key]: parsed })
+  }
 
   const deleteAll = async (): Promise<void> => {
     setError(null)
@@ -86,13 +107,14 @@ export function AiDataSettings({ config, onConfig, onOpenAudit, onDataDeleted }:
       <div className="modal-row">
         <label>
           月度 token 上限（百万，输入 + 输出）
-          <input inputMode="decimal" value={tokens} placeholder="不限" onChange={(e) => setTokens(e.target.value)} onBlur={() => void budget({ monthlyTokens: positive(tokens, 1e6) })} />
+          <input inputMode="decimal" value={tokens} placeholder="不限" onChange={(e) => { setTokens(e.target.value); setBudgetError(null) }} onBlur={() => saveAmount(tokens, 'monthlyTokens', 1e6)} />
         </label>
         <label>
           月度费用上限（美元，估算）
-          <input inputMode="decimal" value={usd} placeholder="不限" onChange={(e) => setUsd(e.target.value)} onBlur={() => void budget({ monthlyUsd: positive(usd) })} />
+          <input inputMode="decimal" value={usd} placeholder="不限" onChange={(e) => { setUsd(e.target.value); setBudgetError(null) }} onBlur={() => saveAmount(usd, 'monthlyUsd')} />
         </label>
       </div>
+      {budgetError && <div className="modal-hint" role="alert">{budgetError}</div>}
       <label className="check">
         <input type="checkbox" checked={config.budget.block} onChange={(e) => void budget({ block: e.target.checked })} />
         超出后暂停新的提问（不勾选时只提醒）

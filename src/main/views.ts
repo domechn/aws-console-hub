@@ -1,4 +1,4 @@
-import { BrowserWindow, WebContentsView, session, shell } from 'electron'
+import { BrowserWindow, WebContentsView, dialog, session, shell } from 'electron'
 import type { AwsAccount, FindOptions, FindResult, NavState, Rect } from '../shared/types'
 import { isConsoleUrl, isSignInUrl, windowOpenAction } from './urls'
 import { shortcutFor, type Shortcut } from './shortcuts'
@@ -141,6 +141,17 @@ export class ViewManager {
     wc.session.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission))
 
     this.applyWindowPolicy(wc, accountId)
+    wc.on('will-prevent-unload', (event) => {
+      if (dialog.showMessageBoxSync(this.win, {
+        message: '页面有未保存的更改',
+        buttons: ['离开', '留下'],
+        cancelId: 1,
+        defaultId: 1
+      }) === 0) event.preventDefault()
+    })
+    wc.on('will-navigate', (event, url) => {
+      if (!/^https?:\/\//i.test(url)) event.preventDefault()
+    })
 
     const emitNav = (url: string): void => {
       if (isConsoleUrl(url)) this.returnUrls.set(tabId, url)
@@ -236,6 +247,7 @@ export class ViewManager {
           // A real titled window, sized for a login prompt. The popup inherits
           // the opener's session partition, so it stays on the right account.
           overrideBrowserWindowOptions: {
+            parent: this.win,
             width: 560,
             height: 760,
             autoHideMenuBar: true,
@@ -350,6 +362,43 @@ export class ViewManager {
     this.destroy(view)
   }
 
+  /** Bulk actions accept only a live tab in the account currently shown. */
+  closeOthers(tabId: number): void {
+    const found = this.findTab(tabId)
+    if (!found || found.accountId !== this.activeId) return
+    this.setActiveTab(found.accountId, found.list[found.index])
+    for (const view of [...found.list]) {
+      const id = liveContents(view)?.id
+      if (id !== undefined && id !== tabId) this.closeTab(id)
+    }
+  }
+
+  closeRight(tabId: number): void {
+    const found = this.findTab(tabId)
+    if (!found || found.accountId !== this.activeId) return
+    for (const view of found.list.slice(found.index + 1)) {
+      const id = liveContents(view)?.id
+      if (id !== undefined) this.closeTab(id)
+    }
+  }
+
+  /** Closing the final view uses the same recreation and return URL path as an unexpected destruction. */
+  closeAll(tabId: number, homeUrl: string): void {
+    const found = this.findTab(tabId)
+    if (!found || found.accountId !== this.activeId || !isConsoleUrl(homeUrl)) return
+    const ids = found.list.flatMap((view) => {
+      const id = liveContents(view)?.id
+      return id === undefined ? [] : [id]
+    })
+    for (const id of ids.slice(0, -1)) this.closeTab(id)
+    const lastId = ids.at(-1)
+    if (lastId === undefined) return
+    const last = this.findTab(lastId)
+    if (!last || last.accountId !== found.accountId) return
+    this.returnUrls.set(lastId, homeUrl)
+    liveContents(last.list[last.index])?.close()
+  }
+
   private onTabDestroyed(accountId: string, view: WebContentsView, tabId: number): void {
     const list = this.tabs.get(accountId)
     if (!list) return
@@ -444,12 +493,19 @@ export class ViewManager {
    * re-login, which must not yank a background account into the foreground.
    * Resolves once the page has loaded or failed.
    */
-  navigate(account: AwsAccount, url: string, activate = true, tabId?: number): Promise<void> {
+  navigate(account: AwsAccount, url: string, activate = true, tabId?: number): Promise<boolean> {
     const target = tabId === undefined ? null : this.findTab(tabId)
     const view =
       target && target.accountId === account.id ? target.list[target.index] : this.ensure(account.id)
     if (activate) this.show(account)
-    return liveContents(view)?.loadURL(url).catch(() => {}) ?? Promise.resolve()
+    return liveContents(view)?.loadURL(url).then(
+      () => true,
+      (err: unknown) => {
+        const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined
+        const aborted = code === -3 || (err instanceof Error && err.message.includes('ERR_ABORTED'))
+        return aborted && isConsoleUrl(liveContents(view)?.getURL() ?? '')
+      }
+    ) ?? Promise.resolve(false)
   }
 
   /** After a fresh login, send every tab of the account that sits on the sign-in page back to its page. */
@@ -504,7 +560,12 @@ export class ViewManager {
       if (tabId !== undefined) this.returnUrls.delete(tabId)
       this.destroy(view)
     }
-    await session.fromPartition(partitionFor(id)).clearStorageData()
+    const ses = session.fromPartition(partitionFor(id))
+    try {
+      await ses.clearStorageData()
+    } finally {
+      await ses.clearCache()
+    }
   }
 
   setBounds(bounds: Rect): void {

@@ -87,6 +87,9 @@ export interface Api {
   activateTab(tabId: number): void
   /** Close a tab; an account's last tab stays open. */
   closeTab(tabId: number): void
+  closeOtherTabs(tabId: number): void
+  closeRightTabs(tabId: number): void
+  closeAllTabs(tabId: number): void
   /** Append a renderer-side action to the activity log (see main/activity.ts). */
   logAction(event: { type: string; [key: string]: unknown }): void
   listRecents(): Promise<RecentResource[]>

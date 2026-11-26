@@ -105,6 +105,13 @@ describe('testConnection', () => {
     expect(d.callerIdentity).not.toHaveBeenCalled()
   })
 
+  it('redacts secrets from a failed step sent to the renderer', async () => {
+    const d = deps({ runCommand: vi.fn(async () => { throw new Error('AccessKeyId=AKIAIOSFODNN7EXAMPLE') }) })
+    const steps = await testConnection(base, undefined, d)
+    expect(steps[0].status).toBe('fail')
+    expect(steps[0].detail).not.toContain('AKIAIOSFODNN7EXAMPLE')
+  })
+
   it('fails the identity step when the credentials belong elsewhere', async () => {
     const d = deps({ callerIdentity: vi.fn(async () => ({ Account: '333333333333', Arn: 'arn:aws:sts::333333333333:assumed-role/Admin/x' })) })
     const steps = await testConnection(base, undefined, d)

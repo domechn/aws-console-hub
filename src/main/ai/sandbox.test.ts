@@ -126,6 +126,15 @@ describe('run_script sandbox', { timeout: 15_000 }, () => {
     expect(r).toMatchObject({ ok: true, value: { a: { service: 'ec2', action: 'DescribeInstances', params: { MaxResults: 5 } }, n: 1 }, logs: ['got DescribeInstances'], calls: 1 })
     expect((await run('1 + 1')).value).toBeNull()
   })
+  it('rejects an aws failure whose message is empty', async () => {
+    const r = await run(`try { await aws('ec2', 'DescribeVpcs', {}) } catch (e) { return 'rejected' } return 'resolved'`, async () => { throw new Error('') })
+    expect(r.value).toBe('rejected')
+  })
+  it('returns a bounded value even after many short logs', async () => {
+    const r = await run(`for (let i = 0; i < 4000; i++) log('x'); return 'v'.repeat(11_900)`)
+    expect(r.ok).toBe(true)
+    expect(r.value).toBe('v'.repeat(11_900))
+  })
 
   it('has no host objects: process, require, import, timers are not there, whatever the constructor chain', async () => {
     const probes = [

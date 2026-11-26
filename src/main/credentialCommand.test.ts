@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   MissingCommandError,
   checkCommand,
@@ -87,6 +87,14 @@ describe('parsePathOutput', () => {
 })
 
 describe('runCredentialCommand', () => {
+  it('fails clearly on Windows before spawning a shell', async () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    try {
+      await expect(runCredentialCommand('helper', target)).rejects.toThrow('Windows 暂不支持凭证命令；请使用 macOS 或 Linux')
+    } finally {
+      platform.mockRestore()
+    }
+  })
   it('hints at PATH and absolute paths when the command is missing', async () => {
     await expect(runCredentialCommand('no-such-cmd-aws-hub-test', target)).rejects.toThrow(/not found[\s\S]*绝对路径/)
   })

@@ -3,6 +3,7 @@ import type { AccountKind, AwsAccount, ConnectionTestStep } from '../../../share
 import { REGIONS } from '../../../shared/catalog'
 import { AI_CHANGE_SERVICES, type Risk } from '../../../shared/ai'
 import { allowWriteWarning } from '../ai'
+import { isComposingKey } from '../keyboard'
 
 interface Props {
   kind: AccountKind
@@ -52,7 +53,7 @@ export function AccountModal({ kind, account, baseAccounts, onSave, onClose }: P
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !isComposingKey(e)) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

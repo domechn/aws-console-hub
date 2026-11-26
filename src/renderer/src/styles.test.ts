@@ -29,6 +29,14 @@ const darkTokens = Object.fromEntries([...darkBlock.matchAll(/--([\w-]+):\s*([^;
 const darkToken = (name: string): string => darkTokens[name] as string
 
 describe('AI panel CSS (plan ai-ux-redesign §3.18)', () => {
+  it('uses theme tokens for the tab menu surface and item states', () => {
+    const menu = css.slice(css.indexOf('.tab-context-menu {'), css.indexOf('/* ---------- account switcher ---------- */'))
+    expect(menu).toContain('background: var(--bg-raised)')
+    expect(menu).toContain('border: 1px solid var(--border)')
+    expect(menu).toContain('color: var(--text)')
+    expect(menu).toContain('background: var(--bg-hover)')
+    expect(declarations(menu).filter((d) => /#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(/i.test(d))).toEqual([])
+  })
   it('defines every light colour token in dark mode and keeps text, states, and focus readable', () => {
     expect(Object.keys(darkTokens).sort()).toEqual(Object.keys(lightTokens).sort())
     for (const bg of ['bg', 'bg-sunken', 'bg-raised', 'bg-hover', 'bg-active']) {

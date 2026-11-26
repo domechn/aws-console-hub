@@ -24,6 +24,7 @@ const CONSOLE_SESSION_MAX_SECONDS = 43200
 const CACHE_SAFETY_MS = 5 * 60_000
 /** Keyed by account id; the command is kept alongside so editing it is a cache miss. */
 const credentialCache = new Map<string, { creds: AwsCredentials; command?: string }>()
+const credentialRuns = new Map<string, Promise<AwsCredentials>>()
 
 function cached(account: AwsAccount): AwsCredentials | null {
   const hit = credentialCache.get(account.id)
@@ -45,19 +46,28 @@ async function getCredentials(account: AwsAccount, fresh: boolean): Promise<AwsC
     const hit = cached(account)
     if (hit) return hit
   }
-  let creds: AwsCredentials
-  try {
-    creds = await runCredentialCommand(account.command ?? '', {
-      accountId: account.accountId,
-      role: account.role,
-      region: account.defaultRegion
-    })
-  } catch (err) {
-    if (err instanceof MissingCommandError) throw new NeedsCommandError(account)
-    throw new Error(`${account.name}：${err instanceof Error ? err.message : String(err)}`)
-  }
-  credentialCache.set(account.id, { creds, command: account.command })
-  return creds
+  const key = JSON.stringify([account.id, account.command])
+  const running = credentialRuns.get(key)
+  if (running) return running
+  let run!: Promise<AwsCredentials>
+  run = (async () => {
+    try {
+      const creds = await runCredentialCommand(account.command ?? '', {
+        accountId: account.accountId,
+        role: account.role,
+        region: account.defaultRegion
+      })
+      if (credentialRuns.get(key) === run) credentialCache.set(account.id, { creds, command: account.command })
+      return creds
+    } catch (err) {
+      if (err instanceof MissingCommandError) throw new NeedsCommandError(account)
+      throw new Error(`${account.name}：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      if (credentialRuns.get(key) === run) credentialRuns.delete(key)
+    }
+  })()
+  credentialRuns.set(key, run)
+  return run
 }
 
 /** The federation endpoint is a plain HTTPS call; never let it hang the login. */
@@ -246,4 +256,7 @@ export function consoleHome(region: string): string {
 
 export function clearCredentialCache(accountId: string): void {
   credentialCache.delete(accountId)
+  for (const key of credentialRuns.keys()) {
+    if ((JSON.parse(key) as string[])[0] === accountId) credentialRuns.delete(key)
+  }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AccountKind, AwsAccount } from '../../../shared/types'
 import { scoreQuery } from '../../../shared/fuzzy'
+import { isComposingKey } from '../keyboard'
 
 interface Props {
   accounts: AwsAccount[]
@@ -62,6 +63,7 @@ export function AccountSwitcher({
   }, [selected])
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
+    if (isComposingKey(e.nativeEvent)) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setSelected((s) => Math.min(s + 1, flat.length - 1))
@@ -106,6 +108,9 @@ export function AccountSwitcher({
                 return (
                   <div
                     key={account.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`切换账号：${account.name}`}
                     className={
                       'account-row' +
                       (account.id === activeId ? ' active' : '') +
@@ -113,6 +118,7 @@ export function AccountSwitcher({
                     }
                     onMouseEnter={() => setSelected(i)}
                     onClick={() => onSwitch(account.id)}
+                    onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSwitch(account.id) } }}
                   >
                     <span className="dot" style={{ background: account.color }} />
                     <div className="account-meta">

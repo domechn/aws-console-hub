@@ -14,6 +14,7 @@ export async function watchedStream(
   onEvent: (event: WatchEvent) => void
 ): Promise<AssistantMessageEventStream> {
   const output = createAssistantMessageEventStream()
+  const notify = (event: WatchEvent): void => { try { onEvent(event) } catch { /* Observer failures must not strand the stream. */ } }
   void (async () => {
     for (let attempt = 1; attempt <= 2; attempt++) {
       const controller = new AbortController()
@@ -42,7 +43,7 @@ export async function watchedStream(
         })
       }
       try {
-        onEvent({ type: 'waiting', phase: 'first', ms: 0, attempt })
+        notify({ type: 'waiting', phase: 'first', ms: 0, attempt })
         if (controller.signal.aborted) throw new Error('aborted')
         const stream = await next(Promise.resolve().then(() => {
           if (controller.signal.aborted) throw new Error('aborted')
@@ -54,7 +55,7 @@ export async function watchedStream(
           const step = await next(iterator.next(), count ? limits.idleMs : Math.max(0, limits.firstEventMs - (Date.now() - started)))
           if (step.done) {
             output.end(await stream.result())
-            onEvent({ type: 'done', phase: count ? 'idle' : 'first', ms: Date.now() - started, attempt })
+            notify({ type: 'done', phase: count ? 'idle' : 'first', ms: Date.now() - started, attempt })
             return
           }
           const event = step.value as AssistantMessageEvent
@@ -63,14 +64,14 @@ export async function watchedStream(
             continue
           }
           count++
-          if (count === 1) onEvent({ type: 'first', phase: 'first', ms: Date.now() - started, attempt })
+          if (count === 1) notify({ type: 'first', phase: 'first', ms: Date.now() - started, attempt })
           last = Date.now()
           if ('partial' in event) partial = event.partial
           if (heldStart) output.push(heldStart)
           heldStart = undefined
           output.push(event)
           if (event.type === 'done' || event.type === 'error') {
-            onEvent({ type: 'done', phase: 'idle', ms: Date.now() - started, attempt })
+            notify({ type: 'done', phase: 'idle', ms: Date.now() - started, attempt })
             return
           }
         }
@@ -78,10 +79,10 @@ export async function watchedStream(
         const ms = Date.now() - (count ? last : started)
         const aborted = signal?.aborted || (error instanceof Error && error.message === 'aborted')
         const stalled = !aborted && error instanceof Error && error.message === 'stalled'
-        if (stalled) onEvent({ type: 'stalled', phase: count ? 'idle' : 'first', ms, attempt })
+        if (stalled) notify({ type: 'stalled', phase: count ? 'idle' : 'first', ms, attempt })
         controller.abort()
         if (stalled && count === 0 && attempt === 1 && !signal?.aborted) {
-          onEvent({ type: 'retrying', phase: 'first', ms, attempt })
+          notify({ type: 'retrying', phase: 'first', ms, attempt })
           continue
         }
         const message = aborted ? '已停止' : stalled && count === 0

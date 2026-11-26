@@ -83,6 +83,41 @@ describe('KeyStore', () => {
   it('treats undecryptable ciphertext as no key', () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, keys: { deepseek: Buffer.from('garbage').toString('base64') } }))
     expect(new KeyStore(fakeCrypto(), file).get('deepseek')).toBeUndefined()
+    expect(new KeyStore(fakeCrypto(), file).has('deepseek')).toBe(false)
+  })
+
+  it('clears every persisted provider key while keeping active memory keys', () => {
+    const store = new KeyStore(fakeCrypto(), file)
+    store.set('openai', KEY)
+    store.set('deepseek', KEY)
+    store.clearPersisted()
+    expect(store.get('openai')).toBe(KEY)
+    expect(store.get('deepseek')).toBe(KEY)
+    expect(new KeyStore(fakeCrypto(), file).has('openai')).toBe(false)
+    expect(new KeyStore(fakeCrypto(), file).has('deepseek')).toBe(false)
+  })
+
+  it('moves saved keys from another run into memory before clearing the file', () => {
+    const crypto = fakeCrypto()
+    new KeyStore(crypto, file).set('openai', KEY)
+    new KeyStore(crypto, file).set('deepseek', 'sk-other-0123456789abcdef')
+    const store = new KeyStore(crypto, file)
+    expect(store.clearPersisted()).toEqual([])
+    expect(store.get('openai')).toBe(KEY)
+    expect(store.get('deepseek')).toBe('sk-other-0123456789abcdef')
+    expect(new KeyStore(crypto, file).has('deepseek')).toBe(false)
+  })
+
+  it('reports only undecryptable providers while preserving other keys', () => {
+    const crypto = fakeCrypto()
+    new KeyStore(crypto, file).set('openai', KEY)
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    data.keys.deepseek = Buffer.from('bad ciphertext').toString('base64')
+    fs.writeFileSync(file, JSON.stringify(data))
+    const store = new KeyStore(crypto, file)
+    expect(store.clearPersisted()).toEqual(['deepseek'])
+    expect(store.get('openai')).toBe(KEY)
+    expect(store.get('deepseek')).toBeUndefined()
   })
 
   it('rejects malformed input at the boundary', () => {

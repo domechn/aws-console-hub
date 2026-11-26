@@ -8,15 +8,17 @@ import { AccountSwitcher } from './components/AccountSwitcher'
 import { ResourceStrip } from './components/ResourceList'
 import { TopBar } from './components/TopBar'
 import { loadingView } from './loading'
-import { AssistantPanel, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from './components/ai/AssistantPanel'
+import { AssistantPanel, clearPanelDrafts, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from './components/ai/AssistantPanel'
 import { AiSettings } from './components/ai/AiSettings'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { LightboxContext } from './components/ai/MessageAttachments'
+import { isMac, modifier } from './platform'
 import type { AiConfigView } from '../../shared/ai'
 
 const RECENTS_HIDDEN_KEY = 'recentsHidden'
 const AI_WIDTH_KEY = 'aiPanelWidth'
 
-const isMac = window.api.platform === 'darwin'
-const MOD = isMac ? '⌘' : 'Ctrl+'
+const MOD = modifier
 const SWITCHER_SHORTCUT = isMac ? '⌘⇧A' : 'Ctrl+Shift+A'
 const modPressed = (e: KeyboardEvent): boolean => (isMac ? e.metaKey : e.ctrlKey)
 
@@ -47,6 +49,8 @@ export function App(): React.JSX.Element {
   const [recentsOpen, setRecentsOpen] = useState(() => localStorage.getItem(RECENTS_HIDDEN_KEY) !== '1')
   const slotRef = useRef<HTMLDivElement>(null)
   const [aiOpen, setAiOpen] = useState(false)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [tabMenuOverlap, setTabMenuOverlap] = useState(false)
   const [aiFocus, setAiFocus] = useState(0)
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
   const [aiSettingsView, setAiSettingsView] = useState<'settings' | 'audit'>('settings')
@@ -83,7 +87,7 @@ export function App(): React.JSX.Element {
   // Day-to-day jump targets vs the (rarely changing) base accounts.
   const mainAccounts = accounts.filter((a) => a.kind === 'assume')
   const baseAccounts = accounts.filter((a) => a.kind === 'base')
-  const hideConsole = paletteOpen || switcherOpen || editing !== null || aiSettingsOpen
+  const hideConsole = paletteOpen || switcherOpen || editing !== null || aiSettingsOpen || lightboxOpen || tabMenuOverlap
 
   const activate = useCallback((id: string, source: SwitchSource = 'switcher') => {
     setActiveId(id)
@@ -245,17 +249,21 @@ export function App(): React.JSX.Element {
   const handleDelete = async (account: AwsAccount): Promise<void> => {
     const label = account.kind === 'base' ? '基础账号' : '账号'
     if (!confirm(`确定删除${label}「${account.name}」吗？`)) return
-    const result = await window.api.deleteAccount(account.id)
+    let result
+    try { result = await window.api.deleteAccount(account.id) }
+    catch (err) { window.api.showError(err instanceof Error ? err.message : String(err)); return }
+    setAccounts(result.accounts)
+    clearPanelDrafts(account.id)
+    if (activeId === account.id) setActiveId(null)
     if (result.error) {
       window.api.showError(result.error)
       return
     }
-    setAccounts(result.accounts)
-    if (activeId === account.id) setActiveId(null)
   }
 
   return (
-    <div className="app">
+    <div className="app" data-platform={isMac ? 'mac' : 'other'}>
+      <ErrorBoundary fallback={<div role="alert">顶栏显示失败，请重启应用。</div>}>
       <TopBar
         account={activeAccount}
         navState={navState}
@@ -270,8 +278,11 @@ export function App(): React.JSX.Element {
         aiOpen={aiOpen}
         onToggleAi={toggleAssistant}
         aiShortcut={`${MOD}I`}
+        onTabMenuOverlap={setTabMenuOverlap}
       />
+      </ErrorBoundary>
 
+      <ErrorBoundary fallback={<main role="alert">主界面显示失败，请重启应用。</main>}>
       <main className="console-slot">
         <div className="console-column">
           {findOpen && activeAccount && (
@@ -337,6 +348,8 @@ export function App(): React.JSX.Element {
 
         {/* Beside the column, so the console view narrows rather than covering the panel. */}
         {aiOpen && (
+          <LightboxContext.Provider value={setLightboxOpen}>
+          <ErrorBoundary fallback={<aside className="ai-panel" role="alert"><button onClick={() => setAiOpen(false)}>关闭 AI 面板</button>AI 面板显示失败。</aside>}>
           <AssistantPanel
             // A remount after "删除全部 AI 数据": no conversation, item or remembered selection survives it.
             key={aiDataVersion}
@@ -362,10 +375,14 @@ export function App(): React.JSX.Element {
             }}
             focusToken={aiFocus}
           />
+          </ErrorBoundary>
+          </LightboxContext.Provider>
         )}
       </main>
+      </ErrorBoundary>
 
       {switcherOpen && (
+        <ErrorBoundary fallback={<div role="alert">账号列表显示失败。<button onClick={() => setSwitcherOpen(false)}>关闭</button></div>}>
         <AccountSwitcher
           accounts={accounts}
           activeId={activeId}
@@ -387,9 +404,11 @@ export function App(): React.JSX.Element {
             void window.api.relogin(account.id)
           }}
         />
+        </ErrorBoundary>
       )}
 
       {paletteOpen && (
+        <ErrorBoundary fallback={<div role="alert">快速跳转显示失败。<button onClick={() => setPaletteOpen(false)}>关闭</button></div>}>
         <Palette
           accounts={accounts}
           activeAccount={activeAccount}
@@ -399,9 +418,11 @@ export function App(): React.JSX.Element {
           onOpenUrl={openUrl}
           onOpenRecent={openRecent}
         />
+        </ErrorBoundary>
       )}
 
       {aiSettingsOpen && (
+        <ErrorBoundary fallback={<div role="alert">AI 设置显示失败。<button onClick={() => setAiSettingsOpen(false)}>关闭</button></div>}>
         <AiSettings
           initialView={aiSettingsView}
           accounts={accounts}
@@ -410,11 +431,13 @@ export function App(): React.JSX.Element {
             setAiSettingsOpen(false)
             setAiFocus((n) => n + 1)
           }}
-          onDataDeleted={() => setAiDataVersion((n) => n + 1)}
+          onDataDeleted={() => { clearPanelDrafts(); setAiDataVersion((n) => n + 1) }}
         />
+        </ErrorBoundary>
       )}
 
       {editing !== null && (
+        <ErrorBoundary fallback={<div role="alert">账号编辑显示失败。<button onClick={() => setEditing(null)}>关闭</button></div>}>
         <AccountModal
           // A login can open the modal for another account while this one is up.
           key={editing.account?.id ?? editing.kind}
@@ -424,6 +447,7 @@ export function App(): React.JSX.Element {
           onSave={handleSave}
           onClose={() => setEditing(null)}
         />
+        </ErrorBoundary>
       )}
     </div>
   )

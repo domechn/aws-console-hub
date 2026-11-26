@@ -63,13 +63,14 @@ export function stripJpegExif(bytes: Uint8Array): { bytes: Uint8Array; orientati
 
 export function orientBitmap(bitmap: Uint8Array, width: number, height: number, orientation: number): Buffer {
   if (orientation === 1) return Buffer.from(bitmap)
-  const out = Buffer.alloc(bitmap.length)
+  const out = Buffer.allocUnsafe(bitmap.length)
+  const source = new DataView(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength)
   const destWidth = orientation >= 5 ? height : width
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const [dx, dy] = orientation === 2 ? [width - 1 - x, y] : orientation === 3 ? [width - 1 - x, height - 1 - y] :
       orientation === 4 ? [x, height - 1 - y] : orientation === 5 ? [y, x] : orientation === 6 ? [height - 1 - y, x] :
         orientation === 7 ? [height - 1 - y, width - 1 - x] : [y, width - 1 - x]
-    out.set(bitmap.subarray((y * width + x) * 4, (y * width + x + 1) * 4), (dy * destWidth + dx) * 4)
+    out.writeUInt32LE(source.getUint32((y * width + x) * 4, true), (dy * destWidth + dx) * 4)
   }
   return out
 }
@@ -108,10 +109,10 @@ export const nativeImageCodec: ImageCodec = {
       const scaled = image.resize({ width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)), quality: 'good' })
       if (sniffImage(bytes) === 'image/png') {
         const thumb = scaled.toPNG()
-        if (thumb.length <= ATTACH_LIMITS.thumbnailBytes) return thumb
+        if (thumb.length <= Math.floor((ATTACH_LIMITS.thumbnailBytes - 30) * 3 / 4)) return thumb
       } else for (const quality of [75, 55, 35, 20]) {
         const thumb = scaled.toJPEG(quality)
-        if (thumb.length <= ATTACH_LIMITS.thumbnailBytes) return thumb
+        if (thumb.length <= Math.floor((ATTACH_LIMITS.thumbnailBytes - 30) * 3 / 4)) return thumb
       }
     }
     throw new Error('缩略图太大')

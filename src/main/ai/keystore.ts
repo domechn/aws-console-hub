@@ -53,7 +53,19 @@ export class KeyStore {
   }
 
   has(providerId: string): boolean {
-    return this.memory.has(providerId) || providerId in this.load().keys
+    return this.get(providerId) !== undefined
+  }
+
+  clearPersisted(): string[] {
+    const data = this.load()
+    const dropped: string[] = []
+    for (const providerId of Object.keys(data.keys)) {
+      if (this.memory.has(providerId)) continue
+      const key = this.get(providerId)
+      if (key === undefined) dropped.push(providerId)
+    }
+    if (Object.keys(data.keys).length) writeJson(this.file, { version: 1, keys: {} })
+    return dropped
   }
 
   delete(providerId: string): void {

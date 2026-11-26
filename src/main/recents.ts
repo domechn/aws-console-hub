@@ -68,6 +68,13 @@ export class RecentsStore {
     this.emit()
   }
 
+  removeAccount(accountId: string): void {
+    for (const [key, item] of this.items) {
+      if (item.accountId === accountId) this.items.delete(key)
+    }
+    this.emit()
+  }
+
   private trim(): void {
     const unpinned = this.list().filter((i) => !i.pinned)
     const drop = [

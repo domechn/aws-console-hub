@@ -1,4 +1,5 @@
 node_modules/
+.ai-smoke-modules-*/
 out/
 dist/
 resources/icon.iconset/

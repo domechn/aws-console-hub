@@ -213,6 +213,20 @@ describe('ApprovalStore: "本对话内一直允许"', () => {
     s.store.forgetConversation('conv-1')
     expect(s.store.sessionAllows()).toEqual([])
   })
+
+  it('asks again after the login identity changes and drops the old session allow', async () => {
+    const s = setup()
+    const first = await s.ask()
+    s.store.decide('acc-1', 'conv-1', first.view.id, 'session')
+    await first.verdict
+    s.setAccount({ ...ACCOUNT, role: 'ProductionRole' })
+    const second = await s.ask({ toolCallId: 'call-2' })
+    expect(second.view.state).toBe('pending')
+    expect(s.store.sessionAllows()).toEqual([])
+    expect(s.types()).not.toContain('approval_auto')
+    s.store.decide('acc-1', 'conv-1', second.view.id, 'once')
+    await second.verdict
+  })
 })
 
 describe('ApprovalStore: rate limits against approval fatigue', () => {

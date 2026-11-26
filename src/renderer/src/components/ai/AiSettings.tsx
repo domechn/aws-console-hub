@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AI_PROVIDERS, BEDROCK_PROVIDER_ID, CUSTOM_PROVIDER_ID } from '../../../../shared/ai'
 import type { AiConfig, AiConfigView, AiKeyMode, AiModelInfo, AiTestResult, BedrockAuth } from '../../../../shared/ai'
 import { REGIONS } from '../../../../shared/catalog'
@@ -7,6 +7,7 @@ import { formatRates, ipcError } from '../../ai'
 import { AiAudit } from './AiAudit'
 import { AiDataSettings } from './AiDataSettings'
 import { getThemePreference, setThemePreference, ThemeSetting, type ThemePreference } from '../../theme'
+import { isComposingKey } from '../../keyboard'
 
 interface Props {
   /** Candidates for the account Bedrock signs in with. */
@@ -45,6 +46,16 @@ export function AiSettings({ accounts, onClose, onDataDeleted, initialView = 'se
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<AiTestResult | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { dialogRef.current?.focus() }, [])
+  const trapFocus = (e: React.KeyboardEvent): void => {
+    if (e.key !== 'Tab') return
+    const controls = [...dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? []]
+    if (!controls.length) { e.preventDefault(); dialogRef.current?.focus(); return }
+    const first = controls[0], last = controls[controls.length - 1]
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { e.preventDefault(); last.focus() }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+  }
 
   const custom = provider === CUSTOM_PROVIDER_ID
   const bedrock = provider === BEDROCK_PROVIDER_ID
@@ -77,7 +88,7 @@ export function AiSettings({ accounts, onClose, onDataDeleted, initialView = 'se
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || isComposingKey(e)) return
       if (view === 'audit') setView('settings')
       else onClose(config)
     }
@@ -106,6 +117,8 @@ export function AiSettings({ accounts, onClose, onDataDeleted, initialView = 'se
         ...(bedrock && { bedrockAuth, bedrockAccountId: bedrockAccountId || null, bedrockRegion })
       }
       let saved = await ai.saveConfig(input)
+      setConfig(saved)
+      if (saved.keyWarning) setError(saved.keyWarning)
       if (key.trim() && keyMode !== 'command' && !accountAuth) {
         const r = await ai.setKey(key)
         if (!r.ok) {
@@ -130,14 +143,18 @@ export function AiSettings({ accounts, onClose, onDataDeleted, initialView = 'se
     setTesting(true)
     try {
       setResult(await ai.test())
+    } catch (err) {
+      setError(ipcError(err))
     } finally {
       setTesting(false)
     }
   }
 
   const clearKey = async (): Promise<void> => {
-    await ai.clearKey()
-    setConfig(await ai.getConfig())
+    try {
+      await ai.clearKey()
+      setConfig(await ai.getConfig())
+    } catch (err) { setError(ipcError(err)) }
   }
 
   const savedHere = config?.provider === provider
@@ -146,7 +163,7 @@ export function AiSettings({ accounts, onClose, onDataDeleted, initialView = 'se
 
   return (
     <div className="backdrop" onMouseDown={() => onClose(config)}>
-      <div className={`modal ai-settings${view === 'audit' ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={view === 'audit' ? 'AI 审计' : 'AI 设置'} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} tabIndex={-1} onKeyDown={trapFocus} className={`modal ai-settings${view === 'audit' ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={view === 'audit' ? 'AI 审计' : 'AI 设置'} onMouseDown={(e) => e.stopPropagation()}>
         {view === 'audit' ? (
           <AiAudit accounts={accounts} onBack={() => setView('settings')} />
         ) : (

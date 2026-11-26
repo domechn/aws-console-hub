@@ -1,8 +1,45 @@
 import { describe, expect, it } from 'vitest'
-import { cardDisabledState, liveStatus, regenerationOrdinal, regenerationPreview, resultChange, pendingDecisionCount, restoreQueuedDraft, removeQueuedPreview, mergeQueuedResources, invalidatesHistoryReload, historyConversationDeleted, modelWaitingText } from './panelLogic'
+import { cardDisabledState, liveStatus, regenerationOrdinal, regenerationPreview, resultChange, resultChanges, pendingDecisionCount, restoreQueuedDraft, removeQueuedPreview, mergeQueuedResources, invalidatesHistoryReload, historyConversationDeleted, modelWaitingText, mergeRunning, shouldFollowScroll, itemPositions, flushPendingDelta, forgetDraftScope } from './panelLogic'
 import { draftStore } from './Composer'
 
 describe('panel decisions', () => {
+  it('forgets text and resource drafts for only the deleted conversation', () => {
+    const drafts = draftStore()
+    drafts.set('a/old', 'unsent')
+    drafts.set('a/keep', 'keep')
+    const resources = new Map([['a/old', [{ id: 'i-old' }]], ['a/keep', [{ id: 'i-keep' }]]])
+    forgetDraftScope(drafts, resources, 'a/old')
+    expect(drafts.get('a/old')).toBe('')
+    expect(resources.has('a/old')).toBe(false)
+    expect(drafts.get('a/keep')).toBe('keep')
+    expect(resources.has('a/keep')).toBe(true)
+  })
+  it.each([{ type: 'done' }, { type: 'error', message: 'failed' }, { type: 'error', message: '已停止' }] as const)('flushes the streamed tail before $type $message', (event) => {
+    const items = [{ kind: 'assistant', text: 'first' }] as never
+    expect(flushPendingDelta(items, ' second', event)[0]).toMatchObject({ kind: 'assistant', text: 'first second' })
+  })
+  it('restores running conversations from saved summaries', () => {
+    expect([...mergeRunning(new Set(['old']), [{ id: 'run', status: { running: true } }, { id: 'done', status: { running: false } }] as never)]).toEqual(['old', 'run'])
+  })
+  it('releases follow scroll on an upward move regardless of input age', () => {
+    expect(shouldFollowScroll(true, 500, 450, 200)).toBe(false)
+    expect(shouldFollowScroll(true, 450, 500, 200)).toBe(true)
+    expect(shouldFollowScroll(false, 450, 500, 20)).toBe(true)
+  })
+  it('indexes turns and result comparisons in a single pass', () => {
+    const items = [
+      { kind: 'user', text: 'one' },
+      { kind: 'assistant', text: 'answer' },
+      { kind: 'user', text: 'two' },
+      { kind: 'proposal', id: 'p', proposal: { id: 'p-1', card: { origin: 'system', blocks: [{ type: 'change', rows: [{ item: 'x', before: 'a', after: 'b' }] }] } } },
+      { kind: 'card', id: 'r-p-1', card: { origin: 'system', title: '已执行 · change', blocks: [] } }
+    ] as never
+    const positions = itemPositions(items)
+    expect(positions.user).toEqual([0, 0, 2, 2, 2])
+    expect(positions.older).toEqual([true, true, false, false, false])
+    expect(positions.actions.get(1)?.text).toBe('answer')
+    expect(resultChanges(items).get('r-p-1')?.rows).toHaveLength(1)
+  })
   it('shows per-request elapsed time and announces only at 10 and 30 seconds', () => {
     expect(modelWaitingText({ status: 'waiting', startedAt: 1_000 }, 13_000)).toEqual({ visual: '等待模型响应… 12 秒', announcement: '' })
     expect(modelWaitingText({ status: 'waiting', startedAt: 1_000 }, 11_000).announcement).toBe('等待模型响应 10 秒')

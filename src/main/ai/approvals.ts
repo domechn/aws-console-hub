@@ -106,7 +106,7 @@ const hashOf = (r: ApprovalRecord): string =>
 export class ApprovalStore {
   private records = new Map<string, ApprovalRecord>()
   /** Per conversation: "always allow" keys (service:action:region) and when they were granted. */
-  private allows = new Map<string, { accountId: string; keys: Map<string, number> }>()
+  private allows = new Map<string, { accountId: string; identity: string; keys: Map<string, number> }>()
   /** Per conversation: when approvals were requested (rate limit). */
   private recent = new Map<string, number[]>()
   /** Per conversation: service:action → when the user last denied it. */
@@ -131,6 +131,8 @@ export class ApprovalStore {
     if (!account) return { ok: false, message: '账号不存在' }
     const now = this.now()
     const key = allowKey(req.service, req.action, req.region)
+    const allowed = this.allows.get(req.conversationId)
+    if (allowed && (allowed.accountId !== req.accountId || allowed.identity !== loginIdentity(account))) this.allows.delete(req.conversationId)
     if (req.sessionAllowed && this.allows.get(req.conversationId)?.keys.has(key)) {
       this.audit(req, 'approval_auto', { cause: 'session-allow', key, actor: 'user' })
       return { ok: true, params: structuredClone(req.params), region: req.region }
@@ -261,7 +263,7 @@ export class ApprovalStore {
     // The one-time step: a second click (or a racing call) finds the nonce gone and the state moved.
     r.nonce = null
     if (decision === 'session') {
-      const entry = this.allows.get(conversationId) ?? { accountId, keys: new Map<string, number>() }
+      const entry = this.allows.get(conversationId) ?? { accountId, identity: r.identity, keys: new Map<string, number>() }
       entry.keys.set(allowKey(r.view.service, r.view.action, r.view.region), this.now())
       this.allows.set(conversationId, entry)
     }

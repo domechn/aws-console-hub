@@ -1,12 +1,22 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { Markdown, safeHref } from './Markdown'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 const render = (text: string): string => renderToStaticMarkup(<Markdown text={text} onLink={() => {}} />)
 const volumeTable = '| 项目 | 影响 |\n| --- | --- |\n| 实例状态 | 修改实例类型前需停止实例，当前状态应重新查询 |\n| EBS 卷 | 卷的修改状态为 `optimizing` 时仍可继续读写 |\n| IP 地址 | 停止并启动后公网 IP 可能改变 |\n| 实例存储 | 停止实例会丢失 instance-store 数据 |\n| 费用 | `m7i.large` 与 `m7i.xlarge` 的小时价格不同 |\n| 容量 | 指定 AZ 可能发生 `InsufficientInstanceCapacity` |'
 const wideTable = '| A | B | C | D | E | F | G | H |\n| - | - | - | - | - | - | - | - |\n| `optimizing` | 一 | 二 | 三 | 四 | 五 | 六 | `InsufficientInstanceCapacity` |'
 
 describe('Markdown (model output)', () => {
+  it('contains pathological nesting that makes react-markdown throw', () => {
+    const text = '>'.repeat(2000) + ' x'
+    expect(() => renderToStaticMarkup(<ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>)).toThrow()
+    expect(render(text)).toContain('<pre>')
+    expect(render(text)).toContain('&gt;&gt;&gt;')
+    expect(render('- '.repeat(2000) + 'x')).toContain('<pre>')
+    expect(render('* '.repeat(2000) + 'x')).toContain('<pre>')
+  })
   it('renders ordinary markdown, including GFM tables', () => {
     const html = render('**粗体** `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |')
     expect(html).toContain('<strong>粗体</strong>')

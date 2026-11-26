@@ -90,7 +90,8 @@ async function browserImageCodec(file: File): Promise<{ bytes: Uint8Array; mime:
 }
 
 export function shouldAttachPaste(input: { text: string; html: string; files: readonly { type: string }[] }): boolean {
-  return input.files.length > 0 && !((input.text || input.html) && input.files.every((file) => file.type.startsWith('image/')))
+  const visibleHtml = input.html.replace(/<(script|style|template|head)\b[^>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi, '').replace(/<[^>]*>/g, '').replace(/&nbsp;|&#(?:160|xA0);/gi, ' ').trim()
+  return input.files.length > 0 && !((input.text || visibleHtml) && input.files.every((file) => file.type.startsWith('image/')))
 }
 
 export function dragFilesVisible(current: boolean, event: 'enter' | 'leave' | 'reset', stillInside: boolean): boolean {

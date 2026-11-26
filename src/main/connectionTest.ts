@@ -1,5 +1,6 @@
 import type { AwsCredentials } from './credentialCommand'
 import type { AwsAccount, ConnectionTestStep } from '../shared/types'
+import { redactSecrets } from './ai/redact'
 
 /**
  * The account modal's 「测试连接」: every step a real login takes, run on
@@ -122,7 +123,7 @@ export async function testConnection(
       step.status = 'ok'
     } catch (err) {
       step.status = 'fail'
-      step.detail = err instanceof Error ? err.message : String(err)
+      step.detail = redactSecrets(err instanceof Error ? err.message : String(err))
       for (const later of steps.slice(i + 1)) later.status = 'skipped'
       break
     }

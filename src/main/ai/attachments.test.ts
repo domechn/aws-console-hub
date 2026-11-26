@@ -1,5 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AttachmentPreparer, attachmentFence, imageTokenEstimate, sanitizeAttachmentName, type ImageCodec } from './attachments'
+import { AttachmentPreparer, attachmentFence, imageTokenEstimate, nativeImageCodec, sanitizeAttachmentName, type ImageCodec } from './attachments'
+
+const { thumbSizes } = vi.hoisted(() => ({ thumbSizes: [] as number[] }))
+vi.mock('electron', () => ({ nativeImage: {
+  createFromBuffer: () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 2000, height: 1000 }),
+    resize: () => ({ toPNG: () => {
+      const size = thumbSizes.shift() ?? 100
+      const bytes = new Uint8Array(size)
+      bytes.set([137,80,78,71,13,10,26,10])
+      return bytes
+    } })
+  })
+} }))
 
 const png = Uint8Array.of(137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,7,208,0,0,3,232)
 const codec: ImageCodec = {
@@ -45,6 +59,11 @@ describe('attachments boundary', () => {
 })
 
 describe('attachment limits', () => {
+  it('tries a smaller PNG thumbnail when base64 would exceed the cap', () => {
+    thumbSizes.push(50_000, 30_000)
+    nativeImageCodec.decode(png)
+    expect(nativeImageCodec.thumbnail(png)).toHaveLength(30_000)
+  })
   it('estimates image input by area with a floor', () => {
     expect(imageTokenEstimate(10, 10)).toBe(1200)
     expect(imageTokenEstimate(1568, 784)).toBe(1640)

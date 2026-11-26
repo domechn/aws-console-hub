@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AwsAccount, RecentResource } from '../../../shared/types'
 import { REGIONS, SERVICES } from '../../../shared/catalog'
 import { scoreQuery } from '../../../shared/fuzzy'
+import { isComposingKey } from '../keyboard'
 import { badgeColor, relativeTime } from './ResourceList'
 
 interface Props {
@@ -171,6 +172,7 @@ export function Palette({
   }, [selected])
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
+    if (isComposingKey(e.nativeEvent)) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setSelected((s) => Math.min(s + 1, items.length - 1))

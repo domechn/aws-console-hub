@@ -54,11 +54,14 @@ export function recall(history: string[], value: string, caretAtStart: boolean, 
 }
 
 /** Unsent text per conversation, in memory only: switching conversations (or accounts) and back finds it again. */
-export function draftStore(): { get: (key: string) => string; set: (key: string, text: string) => void } {
+export function draftStore(): { get: (key: string) => string; set: (key: string, text: string) => void; delete: (key: string) => void; deletePrefix: (prefix: string) => void; clear: () => void } {
   const drafts = new Map<string, string>()
   return {
     get: (key) => drafts.get(key) ?? '',
-    set: (key, text) => void (text ? drafts.set(key, text) : drafts.delete(key))
+    set: (key, text) => void (text ? drafts.set(key, text) : drafts.delete(key)),
+    delete: (key) => void drafts.delete(key),
+    deletePrefix: (prefix) => { for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key) },
+    clear: () => drafts.clear()
   }
 }
 

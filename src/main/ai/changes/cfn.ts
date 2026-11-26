@@ -47,7 +47,7 @@ export const FORBIDDEN_RESOURCE_TYPES =
 /**
  * What a model-written template may not contain, by name, since the card shows resource types, not properties: macros
  * and includes (they run or fetch at change-set creation, before any confirmation), roles and instance profiles
- * (iam:PassRole), boot scripts and inline policies. Matched as text, so JSON and YAML alike; false positives refuse.
+ * (iam:PassRole), boot scripts and inline policies. JSON is decoded first; YAML with escapes is refused.
  */
 const TEMPLATE_FORBIDDEN: [RegExp, string, string][] = [
   [/\bTransform\b|Fn::Transform|AWS::Include|AWS::Serverless/, '模板转换 / 宏（Transform、AWS::Include）会在创建 change set 时运行', '模板转换 / 宏'],
@@ -56,16 +56,28 @@ const TEMPLATE_FORBIDDEN: [RegExp, string, string][] = [
   [/\bUserData\b/, '启动脚本（UserData）会以 root 执行任意代码', '启动脚本（UserData）'],
   [/\b(?:PolicyDocument|Policies|KeyPolicy|ResourcePolicy|AccessPolicies)\b/, '内联策略会改变访问控制', '内联策略']
 ]
+const ESCAPED_YAML: [RegExp, string, string] = [/\\/, 'YAML 模板含反斜杠，无法安全检查；请避免使用转义后重试', '无法安全检查的 YAML 转义']
+
+function templateHit(body: string): [RegExp, string, string] | undefined {
+  let scanned = body
+  try {
+    scanned = JSON.stringify(JSON.parse(body))
+  } catch {
+    // YAML quoted scalars can decode these into forbidden names; refuse even if the escape is benign.
+    if (ESCAPED_YAML[0].test(body)) return ESCAPED_YAML
+  }
+  return TEMPLATE_FORBIDDEN.find(([re]) => re.test(scanned))
+}
 
 /** Why a model-written template is refused, or null. */
 export function templateProblem(body: string): string | null {
-  const hit = TEMPLATE_FORBIDDEN.find(([re]) => re.test(body))
-  return hit ? `模板不能由助手提交：${hit[1]}。请在 Console 里部署这个模板` : null
+  const hit = templateHit(body)
+  return hit ? `模板不能由助手提交：${hit[1]}${hit === ESCAPED_YAML ? '' : '。请在 Console 里部署这个模板'}` : null
 }
 
 /** The same scan as a neutral category for a generic request's banner, or null. */
 export function templateCategory(body: string): string | null {
-  const hit = TEMPLATE_FORBIDDEN.find(([re]) => re.test(body))
+  const hit = templateHit(body)
   return hit ? `模板含${hit[2]}` : null
 }
 

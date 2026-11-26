@@ -65,6 +65,12 @@ describe('untrusted sandbox Worker messages', () => {
     worker.send({ type: 'log', line: 'after' })
     expect(result.logs).not.toContain('after')
   })
+  it('keeps the worker truncation marker on bounded logs', async () => {
+    const { worker, pending } = start()
+    worker.send({ type: 'log', line: `${'x'.repeat(SCRIPT_LIMITS.logChars)}…（日志已截断）` })
+    done(worker)
+    expect((await pending).logs[0]).toMatch(/…（日志已截断）$/)
+  })
 
   it('caps and parses successful values; rejects non-JSON values', async () => {
     const first = start()

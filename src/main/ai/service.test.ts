@@ -79,7 +79,7 @@ function setup(
   const service = new AiService({
     store,
     config,
-    keys: opts.keys ?? { get: () => key, has: () => key !== undefined, set: () => ({ ok: true, persisted: false }), delete: () => {}, canPersist: () => false },
+    keys: opts.keys ?? { get: () => key, has: () => key !== undefined, set: () => ({ ok: true, persisted: false }), delete: () => {}, clearPersisted: () => {}, canPersist: () => false },
     models,
     account: (id) => (id === ACCOUNT.id ? ACCOUNT : undefined),
     aws,
@@ -1325,23 +1325,36 @@ return { checked: rows.length, running: rows.filter((r) => r.Reservations[0].Ins
   })
 
   it('moves the key when the key mode changes, and never returns it', () => {
-    const stored = new Map<string, { key: string; persist: boolean }>([['deepseek', { key: KEY, persist: true }]])
+    const stored = new Map<string, { key: string; persist: boolean }>([
+      ['deepseek', { key: KEY, persist: true }],
+      ['openai', { key: KEY, persist: true }]
+    ])
     const keys = {
       get: (id: string) => stored.get(id)?.key,
       has: (id: string) => stored.has(id),
       set: (id: string, key: string, persist = true) => (stored.set(id, { key, persist }), { ok: true as const, persisted: persist }),
       delete: (id: string) => void stored.delete(id),
+      clearPersisted: () => { for (const value of stored.values()) value.persist = false },
       canPersist: () => true
     }
     const { service } = setup([], { keys })
     expect(service.saveConfig({ keyMode: 'memory' })).toMatchObject({ keyMode: 'memory', hasKey: true })
     expect(stored.get('deepseek')).toEqual({ key: KEY, persist: false })
+    expect(stored.get('openai')).toEqual({ key: KEY, persist: false })
     const view = service.saveConfig({ keyMode: 'keychain' })
     expect(stored.get('deepseek')).toEqual({ key: KEY, persist: true })
     expect(JSON.stringify(view)).not.toContain(KEY)
     expect(service.setKey('sk-new-0123456789abcdef')).toEqual({ ok: true, persisted: true })
     service.saveConfig({ keyMode: 'memory' })
     expect(service.setKey('sk-new-0123456789abcdef')).toEqual({ ok: true, persisted: false })
+  })
+
+  it('reports provider keys that could not be moved into memory', () => {
+    const { service } = setup([], { keys: {
+      get: () => undefined, has: () => false, set: () => ({ ok: true, persisted: false }),
+      delete: () => {}, canPersist: () => true, clearPersisted: () => ['openai']
+    } })
+    expect(service.saveConfig({ keyMode: 'memory' }).keyWarning).toContain('openai')
   })
 })
 
@@ -1624,7 +1637,7 @@ describe('AiService cards', () => {
     const s = setup([
       fauxAssistantMessage([renderCard(TABLE_CARD)], { stopReason: 'toolUse' }),
       async () => { await gate; return fauxAssistantMessage('prior reply') }
-    ], { keys: { get: () => key, has: () => !!key, set: () => ({ ok: true, persisted: false }), delete: () => {}, canPersist: () => false } })
+    ], { keys: { get: () => key, has: () => !!key, set: () => ({ ok: true, persisted: false }), delete: () => {}, clearPersisted: () => {}, canPersist: () => false } })
     const { conversationId } = await s.service.send('acc-1', null, 'q')
     await until(() => cardsIn(s.events).length === 1)
     const [card] = cardsIn(s.events)
@@ -2095,6 +2108,7 @@ describe('attachment service flow', () => {
     expect(previewRead).toHaveBeenCalledTimes(1)
     expect(history.items[0]).toMatchObject({ kind: 'user', attachments: [{ name: 'chart.png', thumbDataUrl: expect.stringContaining('data:image/png;base64,') }, { name: 'note.md' }] })
     expect(JSON.stringify(s.store.messages(conversationId))).not.toContain('some file text')
+    expect(JSON.stringify(s.store.messages(conversationId))).not.toContain('thumbDataUrl')
     expect(s.service.attachmentGet('acc-1', conversationId, prepared[1].ok ? prepared[1].id : '')).toEqual({ kind: 'file', text: 'some file text' })
     expect(() => s.service.attachmentGet('wrong', conversationId, prepared[0].ok ? prepared[0].id : '')).toThrow()
     const audit = s.store.auditEntries().filter((x) => x.type === 'attachment_added')
@@ -2204,8 +2218,8 @@ it('keeps a prepared image if the selected model loses image support before send
   await expect(s.service.send('acc-1', null, 'hello', true, undefined, [prepared.id])).resolves.toMatchObject({ conversationId: expect.any(String) })
 })
 
-it('hides provider errors when an earlier attachment is replayed', async () => {
-  const s = setup([fauxAssistantMessage('first'), fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'provider echoed sensitive attachment text' })])
+it('reports a redacted, capped provider error when an earlier attachment is replayed', async () => {
+  const s = setup([fauxAssistantMessage('first'), fauxAssistantMessage('', { stopReason: 'error', errorMessage: `provider echoed sensitive attachment text ${KEY} ${'x'.repeat(800)}` })])
   const prepared = s.service.attachmentPrepare('acc-1', null, [{ name: 'x.txt', bytes: Buffer.from('sensitive attachment text') }])[0]
   if (!prepared.ok) throw new Error('prepare failed')
   const { conversationId } = await s.service.send('acc-1', null, 'first', true, undefined, [prepared.id])
@@ -2213,7 +2227,20 @@ it('hides provider errors when an earlier attachment is replayed', async () => {
   s.events.length = 0
   await s.service.send('acc-1', conversationId, 'second')
   await s.done()
-  expect(JSON.stringify(s.service.view('acc-1', conversationId))).not.toContain('provider echoed')
+  const shown = s.service.view('acc-1', conversationId).items.at(-1)
+  expect(shown).toMatchObject({ kind: 'assistant', error: expect.stringContaining('provider echoed sensitive attachment text') })
+  if (shown?.kind !== 'assistant') throw new Error('expected assistant error')
+  expect(shown.error?.length).toBeLessThanOrEqual(500)
+  expect(JSON.stringify(s.service.view('acc-1', conversationId))).not.toContain(KEY)
+})
+
+it('keeps an app notice when a turn has an attachment', async () => {
+  const s = setup([fauxAssistantMessage(''), fauxAssistantMessage('')])
+  const prepared = s.service.attachmentPrepare('acc-1', null, [{ name: 'x.txt', bytes: Buffer.from('hello') }])[0]
+  if (!prepared.ok) throw new Error('prepare failed')
+  await s.service.send('acc-1', null, 'explain', true, undefined, [prepared.id])
+  await s.done()
+  expect(s.events.map((e) => e.event)).toContainEqual({ type: 'error', message: '助手没有给出文字回复' })
 })
 
 it('regenerates with a notice when an old attachment row is missing', async () => {

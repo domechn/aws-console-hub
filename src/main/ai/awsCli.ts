@@ -78,24 +78,22 @@ export function validateAwsCliPath(path: string): string {
 
 /** botocore xform_name with the CLI's acronym handling. */
 export function cliOperation(action: string): string {
-  return action.replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+  return action.replace(/([A-Z]{2,}s)$/, (_, acronym: string) => `-${acronym.toLowerCase()}`).replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 }
 
 let cached: { key: string; path: string | null } | undefined
 export function findAwsCli(override?: string | null): string {
   if (override) return validateAwsCliPath(override)
   const env = userCommandEnv()
-  const key = `${override ?? ''}|${env.PATH ?? ''}|${env.HOME ?? ''}|${env.USERPROFILE ?? ''}`
+  const key = `${env.PATH ?? ''}|${env.HOME ?? ''}|${env.USERPROFILE ?? ''}`
   if (cached?.key === key && cached.path) return validateAwsCliPath(cached.path)
   const name = process.platform === 'win32' ? 'aws.exe' : 'aws'
-  const candidates = override
-    ? [override]
-    : [
-        ...(env.PATH ?? '').split(delimiter).filter(Boolean).map((p) => join(p, name)),
-        '/opt/homebrew/bin/aws', '/usr/local/bin/aws', '/usr/local/aws-cli/aws',
-        join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin', name),
-        'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe'
-      ]
+  const candidates = [
+    ...(env.PATH ?? '').split(delimiter).filter(Boolean).map((p) => join(p, name)),
+    '/opt/homebrew/bin/aws', '/usr/local/bin/aws', '/usr/local/aws-cli/aws',
+    join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin', name),
+    'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe'
+  ]
   const path = candidates.find((p) => {
     try { validateAwsCliPath(p); return true } catch { return false }
   }) ?? null
@@ -241,7 +239,7 @@ export async function cliCall(
         ended = true
         if (stoppedReason) { reject(new Error(stoppedReason)); return }
         const stdout = Buffer.concat(chunks).toString('utf8')
-        if (truncated) { resolve({ truncated: true, output: `${secretFree(stdout)}\n[输出已截断]` }); return }
+        if (truncated) { resolve({ truncated: true, note: '输出超过 1MB，请缩小范围' }); return }
         if (code !== 0) {
           const message = secretFree(stderr).slice(0, 2048)
           reject(new Error(/invalid choice|Invalid choice|usage: aws/i.test(message)

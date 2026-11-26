@@ -45,7 +45,7 @@ function Chip({
     .filter(Boolean)
     .join('\n')
   return (
-    <div className={'chip' + (r.pinned ? ' pinned' : '')} onClick={() => onOpen(r)} title={title}>
+    <div className={'chip' + (r.pinned ? ' pinned' : '')} role="button" tabIndex={0} onClick={() => onOpen(r)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(r) } }} title={title}>
       <span className="mini-badge" style={{ background: badgeColor(r.serviceLabel) }}>
         {r.serviceLabel.slice(0, 2).toUpperCase()}
       </span>

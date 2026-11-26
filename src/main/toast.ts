@@ -1,6 +1,7 @@
-import { BrowserWindow, WebContentsView, clipboard } from 'electron'
+import { app, BrowserWindow, WebContentsView, clipboard } from 'electron'
 import path from 'node:path'
 import type { ToastKind } from '../shared/types'
+import { trustedSender } from './ai/validate'
 
 const WIDTH = 380
 const RIGHT = 8
@@ -19,6 +20,10 @@ export class ToastOverlay {
   private view: WebContentsView
   private height = 0
   private ready: Promise<void>
+
+  accepts(event: { sender: unknown; senderFrame?: unknown }): boolean {
+    return trustedSender(event, { webContents: this.view.webContents })
+  }
 
   /** `restoreFocus` hands the keyboard back to the app after a click in a toast. */
   constructor(
@@ -54,7 +59,7 @@ export class ToastOverlay {
     win.contentView.addChildView(this.view)
     this.layout()
 
-    if (process.env['ELECTRON_RENDERER_URL']) {
+    if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
       void wc.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/toast.html`)
     } else {
       void wc.loadFile(path.join(__dirname, '../renderer/toast.html'))

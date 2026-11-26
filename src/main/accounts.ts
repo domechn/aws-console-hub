@@ -89,9 +89,9 @@ export class AccountStore {
   /** The renderer is untrusted input: these values end up in a shell command, ARNs and hostnames. */
   private validate(a: AwsAccount): void {
     if (typeof a.name !== 'string') throw new Error('无效的账号名称')
-    if (!ACCOUNT_ID_RE.test(a.accountId)) throw new Error(`无效的账号 ID：${a.accountId}`)
-    if (!ROLE_RE.test(a.role)) throw new Error(`无效的 role：${a.role}`)
-    if (!REGION_RE.test(a.defaultRegion)) throw new Error(`无效的 region：${a.defaultRegion}`)
+    if (typeof a.accountId !== 'string' || !ACCOUNT_ID_RE.test(a.accountId)) throw new Error(`无效的账号 ID：${a.accountId}`)
+    if (typeof a.role !== 'string' || !ROLE_RE.test(a.role)) throw new Error(`无效的 role：${a.role}`)
+    if (typeof a.defaultRegion !== 'string' || !REGION_RE.test(a.defaultRegion)) throw new Error(`无效的 region：${a.defaultRegion}`)
     if (a.kind === 'base' && !checkCommand(a.command).trim()) throw new Error('请填写凭证命令')
     if (a.aiAllowWrite !== undefined && typeof a.aiAllowWrite !== 'boolean') throw new Error('无效的 AI 变更设置')
     if (a.production !== undefined && typeof a.production !== 'boolean') throw new Error('无效的生产账号设置')

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, nativeImage, nativeTheme, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, systemPreferences } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { AccountStore } from './accounts'
@@ -13,14 +13,18 @@ import { findAwsCli, stopAllCli } from './ai/awsCli'
 import { loginIdentity } from './ai/changes/engine'
 import { AiConfigStore } from './ai/config'
 import { AiStore, openAiDb } from './ai/db'
+import { closeOnQuit } from './ai/shutdown'
+import { appMenuTemplate } from './appMenu'
+import { deleteAccountAndCleanup } from './accountDeletion'
 import { registerAiIpc } from './ai/ipc'
+import { trustedSender } from './ai/validate'
 import { readCurrentPage } from './ai/page'
 import { redactSecrets } from './ai/redact'
 import { KeyStore } from './ai/keystore'
 import { createConfiguredModels } from './ai/providers'
 import { AiService } from './ai/service'
 import { REGIONS } from '../shared/catalog'
-import { shouldRefresh } from './refresh'
+import { completeRefresh, shouldRefresh } from './refresh'
 import {
   NeedsCommandError,
   assumeRole,
@@ -59,12 +63,17 @@ function loadAppIcon(): Electron.NativeImage | undefined {
 // Capture the native value while Electron still follows the OS. Chromium is forced light for console pages below.
 let systemDark = nativeTheme.shouldUseDarkColors
 function createWindow(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(process.platform, app.isPackaged)))
   systemDark = resolvedSystemDark(process.platform, systemDark, process.platform === 'darwin' ? systemPreferences.getUserDefault('AppleInterfaceStyle', 'string') : undefined)
   let preference = readThemePreference(app.getPath('userData'))
   // The console pages keep their pre-P3 light color scheme. The renderer paints app chrome separately.
   nativeTheme.themeSource = 'light'
-  ipcMain.on('app:system-dark', (event) => { event.returnValue = systemDark })
-  ipcMain.on('app:theme-preference', (event) => { event.returnValue = preference })
+  ipcMain.on('app:system-dark', (event) => {
+    event.returnValue = fromShell(event) || toasts.accepts(event) ? systemDark : null
+  })
+  ipcMain.on('app:theme-preference', (event) => {
+    event.returnValue = fromShell(event) || toasts.accepts(event) ? preference : null
+  })
 
   const icon = loadAppIcon()
   // On macOS the dock icon comes from the bundle when packaged, but in dev it
@@ -86,6 +95,7 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js')
     }
   })
+  const fromShell = (event: { sender: unknown; senderFrame?: unknown }): boolean => trustedSender(event, win)
   const paintBackground = (): void => {
     const color = backgroundForPreference(preference, systemDark)
     win.setBackgroundColor(color)
@@ -119,7 +129,7 @@ function createWindow(): void {
     if (systemNotification !== null) systemPreferences.unsubscribeNotification(systemNotification)
   })
   ipcMain.on('app:theme', (event, choice: unknown, resolved: unknown) => {
-    if (event.sender !== win.webContents || (choice !== 'system' && choice !== 'light' && choice !== 'dark') || (resolved !== 'light' && resolved !== 'dark')) return
+    if (!fromShell(event) || (choice !== 'system' && choice !== 'light' && choice !== 'dark') || (resolved !== 'light' && resolved !== 'dark')) return
     if (choice !== preference) {
       try { saveThemePreference(app.getPath('userData'), choice) }
       catch { console.error('Unable to save theme preference') }
@@ -274,14 +284,19 @@ function createWindow(): void {
     await views.removeAccount(id)
   }
 
-  ipcMain.handle('accounts:list', () => accounts.list())
-  ipcMain.handle('accounts:save', async (_e, input: Partial<AwsAccount>) => {
+  ipcMain.handle('accounts:list', (e) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return accounts.list()
+  })
+  ipcMain.handle('accounts:save', async (e, input: Partial<AwsAccount>) => {
+    if (!fromShell(e)) throw new Error('forbidden')
     const before = identity(input.id ? accounts.get(input.id) : undefined)
     const saved = accounts.save(input)
     if (before && before !== identity(saved)) await forgetSession(saved.id)
     return { accounts: accounts.list(), saved }
   })
-  ipcMain.handle('accounts:delete', async (_e, id: string) => {
+  ipcMain.handle('accounts:delete', async (e, id: string) => {
+    if (!fromShell(e)) throw new Error('forbidden')
     const dependents = accounts.dependents(id)
     if (dependents.length > 0) {
       return {
@@ -292,14 +307,12 @@ function createWindow(): void {
           .join('、')}${dependents.length > 3 ? '…' : ''}），请先删除或改配这些账号`
       }
     }
-    accounts.remove(id)
-    ai.clearAccount(id)
-    await forgetSession(id)
-    return { accounts: accounts.list() }
+    return deleteAccountAndCleanup(accounts, id, { recents, ai, forgetSession })
   })
   // Every step of a login on the modal's unsaved values, validated like accounts:save. Nothing
   // touches the credential cache, and only step details (expiries, ARNs, errors) go back.
   ipcMain.handle('accounts:test-connection', async (e, input: Partial<AwsAccount> | undefined, runId: unknown) => {
+    if (!fromShell(e)) throw new Error('forbidden')
     if (!Number.isSafeInteger(runId)) throw new Error('invalid run id')
     const account = accounts.draft(input ?? {})
     const via = account.kind === 'assume' ? accounts.get(account.viaId ?? '') : undefined
@@ -355,11 +368,14 @@ function createWindow(): void {
         // login has set the new cookies.
         landed = views
           .navigate(account, session.url, false, federationTarget.get(account.id)?.tabId)
-          .then(() => views.restoreSignedOut(account.id))
+          .then((loaded) => {
+            if (loaded) views.restoreSignedOut(account.id)
+            else if (sessionExpiry.get(account.id) === session.expiresAt) sessionExpiry.delete(account.id)
+          })
       } catch (err) {
         sessionExpiry.delete(account.id)
         // A missing command is a to-do, not a failure: the edit window opens with it.
-        toasts.show(err instanceof NeedsCommandError ? 'info' : 'error', err instanceof Error ? err.message : String(err))
+        toasts.show(err instanceof NeedsCommandError ? 'info' : 'error', redactSecrets(err instanceof Error ? err.message : String(err)))
         if (err instanceof NeedsCommandError) send('account:edit', err.account)
       }
     })().finally(() => {
@@ -389,10 +405,15 @@ function createWindow(): void {
       const via = account.kind === 'assume' ? accounts.get(account.viaId ?? '') : undefined
       const session = await getLoginUrl(account, via, () => consoleHome(account.defaultRegion))
       if (identity(accounts.get(account.id)) !== started) return
-      if (await views.refreshSession(account.id, session.url)) {
-        sessionExpiry.set(account.id, session.expiresAt)
-        views.restoreSignedOut(account.id)
-      }
+      await completeRefresh(
+        () => identity(accounts.get(account.id)) === started,
+        () => views.refreshSession(account.id, session.url),
+        () => views.removeAccount(account.id),
+        () => {
+          sessionExpiry.set(account.id, session.expiresAt)
+          views.restoreSignedOut(account.id)
+        }
+      )
     } catch {
       // Retried after REFRESH_RETRY_MS while the account stays in use.
     } finally {
@@ -413,27 +434,33 @@ function createWindow(): void {
   }, 60_000)
   win.on('closed', () => clearInterval(refreshTimer))
 
-  ipcMain.handle('accounts:open', (_e, id: string, source?: string) => tabAction(async () => {
-    const account = accounts.get(id)
-    if (!account) return
-    logActivity({ type: 'switch', accountId: id, source: source ?? 'unknown' })
-    touch(id)
-    views.show(account)
-    // Switching to a stale tab is the moment to renew: the alternative is
-    // handing the user a page that is about to bounce to the sign-in screen.
-    if (views.hasContent(account.id) && sessionAlive(account.id)) return
-    await federateInto(account, views.returnUrl(account.id))
-  }))
-  ipcMain.handle('accounts:relogin', (_e, id: string) => tabAction(async () => {
-    const account = accounts.get(id)
-    if (!account) return
-    logActivity({ type: 'relogin', accountId: id })
-    clearCredentialCache(account.id)
-    autoLoginAt.delete(account.id)
-    views.show(account)
-    // Back to the page the active tab was on, not the console home.
-    await federateInto(account, views.returnUrl(account.id))
-  }))
+  ipcMain.handle('accounts:open', (e, id: string, source?: string) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return tabAction(async () => {
+      const account = accounts.get(id)
+      if (!account) return
+      logActivity({ type: 'switch', accountId: id, source: source ?? 'unknown' })
+      touch(id)
+      views.show(account)
+      // Switching to a stale tab is the moment to renew: the alternative is
+      // handing the user a page that is about to bounce to the sign-in screen.
+      if (views.hasContent(account.id) && sessionAlive(account.id)) return
+      await federateInto(account, views.returnUrl(account.id))
+    })
+  })
+  ipcMain.handle('accounts:relogin', (e, id: string) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return tabAction(async () => {
+      const account = accounts.get(id)
+      if (!account) return
+      logActivity({ type: 'relogin', accountId: id })
+      clearCredentialCache(account.id)
+      autoLoginAt.delete(account.id)
+      views.show(account)
+      // Back to the page the active tab was on, not the console home.
+      await federateInto(account, views.returnUrl(account.id))
+    })
+  })
   const navigateConsole = async (accountId: string, url: string): Promise<void> => {
     const account = accounts.get(accountId)
     // Recents and palette links are always console pages; anything else is not ours to load.
@@ -447,7 +474,10 @@ function createWindow(): void {
       await federateInto(account, url)
     }
   }
-  ipcMain.handle('console:navigate', (_e, accountId: string, url: string) => tabAction(() => navigateConsole(accountId, url)))
+  ipcMain.handle('console:navigate', (e, accountId: string, url: string) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return tabAction(() => navigateConsole(accountId, url))
+  })
 
   // AI assistant. LLM keys, AWS credentials and raw tool results all stay in this process; changes run only after
   // the user confirms them in the panel (ai/changes/engine.ts).
@@ -512,6 +542,7 @@ function createWindow(): void {
   maintainAi(true)
   setInterval(() => maintainAi(false), 24 * 3600_000).unref()
   app.on('will-quit', () => maintainAi(true))
+  app.on('will-quit', () => closeOnQuit(aiDb))
   // Links in replies: console pages through the same path as console:navigate; other web links by the tab policy.
   registerAiIpc(win, ai, (accountId, url) => {
     void tabAction(async () => {
@@ -521,43 +552,62 @@ function createWindow(): void {
       if (action === 'tab' || action === 'external') await shell.openExternal(url)
     })
   })
-  ipcMain.on('console:bounds', (_e, rect: Rect) => void tabAction(() => views.setBounds(rect)))
-  ipcMain.on('console:visible', (_e, visible: boolean) => void tabAction(() => views.setConsoleVisible(visible)))
-  ipcMain.on('console:focus', () => void tabAction(() => views.focus()))
-  ipcMain.on('console:back', () => void tabAction(() => {
+  ipcMain.on('console:bounds', (e, rect: Rect) => { if (fromShell(e)) void tabAction(() => views.setBounds(rect)) })
+  ipcMain.on('console:visible', (e, visible: boolean) => { if (fromShell(e)) void tabAction(() => views.setConsoleVisible(visible)) })
+  ipcMain.on('console:focus', (e) => { if (fromShell(e)) void tabAction(() => views.focus()) })
+  ipcMain.on('console:back', (e) => { if (!fromShell(e)) return; void tabAction(() => {
     logActivity({ type: 'back', accountId: views.activeId })
     views.goBack()
-  }))
-  ipcMain.on('console:forward', () => void tabAction(() => {
+  }) })
+  ipcMain.on('console:forward', (e) => { if (!fromShell(e)) return; void tabAction(() => {
     logActivity({ type: 'forward', accountId: views.activeId })
     views.goForward()
-  }))
-  ipcMain.on('console:reload', () => void tabAction(() => {
+  }) })
+  ipcMain.on('console:reload', (e) => { if (!fromShell(e)) return; void tabAction(() => {
     logActivity({ type: 'reload', accountId: views.activeId })
     views.reload()
-  }))
-  ipcMain.on('console:find', (_e, text: string, options: FindOptions) => void tabAction(() => views.find(text, options)))
-  ipcMain.on('console:find-stop', () => void tabAction(() => views.stopFind()))
-  ipcMain.on('tabs:activate', (_e, tabId: unknown) => void tabAction(() => {
+  }) })
+  ipcMain.on('console:find', (e, text: string, options: FindOptions) => { if (fromShell(e)) void tabAction(() => views.find(text, options)) })
+  ipcMain.on('console:find-stop', (e) => { if (fromShell(e)) void tabAction(() => views.stopFind()) })
+  ipcMain.on('tabs:activate', (e, tabId: unknown) => { if (!fromShell(e)) return; void tabAction(() => {
     if (Number.isInteger(tabId)) views.activateTab(tabId as number)
-  }))
-  ipcMain.on('tabs:close', (_e, tabId: unknown) => void tabAction(() => {
+  }) })
+  ipcMain.on('tabs:close', (e, tabId: unknown) => { if (!fromShell(e)) return; void tabAction(() => {
     if (Number.isInteger(tabId)) views.closeTab(tabId as number)
-  }))
-  ipcMain.handle('recents:list', () => recents.list())
-  ipcMain.handle('recents:pin', (_e, key: string, pinned: boolean) => {
+  }) })
+  ipcMain.on('tabs:close-others', (e, tabId: unknown) => { if (!fromShell(e)) return; void tabAction(() => {
+    if (Number.isSafeInteger(tabId)) views.closeOthers(tabId as number)
+  }) })
+  ipcMain.on('tabs:close-right', (e, tabId: unknown) => { if (!fromShell(e)) return; void tabAction(() => {
+    if (Number.isSafeInteger(tabId)) views.closeRight(tabId as number)
+  }) })
+  ipcMain.on('tabs:close-all', (e, tabId: unknown) => { if (!fromShell(e)) return; void tabAction(() => {
+    if (!Number.isSafeInteger(tabId)) return
+    const account = views.activeId && accounts.get(views.activeId)
+    if (account) views.closeAll(tabId as number, consoleHome(account.defaultRegion))
+  }) })
+  ipcMain.handle('recents:list', (e) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return recents.list()
+  })
+  ipcMain.handle('recents:pin', (e, key: string, pinned: boolean) => {
+    if (!fromShell(e)) throw new Error('forbidden')
     logActivity({ type: 'pin', key, pinned })
     recents.setPinned(key, pinned)
   })
-  ipcMain.handle('recents:delete', (_e, key: string) => recents.remove(key))
+  ipcMain.handle('recents:delete', (e, key: string) => {
+    if (!fromShell(e)) throw new Error('forbidden')
+    return recents.remove(key)
+  })
   // Renderer-side actions the main process can't see: what was typed into ⌘K
   // and what (if anything) was picked.
-  ipcMain.on('activity:log', (_e, event: ActivityEvent) => logActivity(event))
-  ipcMain.on('toast:show', (_e, message: unknown) => {
+  ipcMain.on('activity:log', (e, event: ActivityEvent) => { if (fromShell(e)) logActivity(event) })
+  ipcMain.on('toast:show', (e, message: unknown) => {
+    if (!fromShell(e)) return
     if (typeof message === 'string' && message) toasts.show('error', message)
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) {
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
@@ -590,7 +640,10 @@ if (!app.requestSingleInstanceLock()) {
     win.focus()
   })
 
-  app.whenReady().then(createWindow)
+  app.whenReady().then(createWindow).catch((err) => {
+    dialog.showErrorBox('AWS Console Hub 启动失败', redactSecrets(err instanceof Error ? err.message : String(err)))
+    app.quit()
+  })
 }
 
 // Single-window app: quitting when the window closes keeps IPC wiring simple.

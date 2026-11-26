@@ -2,7 +2,6 @@ import { parentPort, workerData } from 'node:worker_threads'
 import type { QuickJSDeferredPromise, QuickJSHandle, QuickJSWASMModule } from 'quickjs-emscripten-core'
 import type { ScriptAws, ScriptLimits, ScriptRun } from './sandbox'
 
-const limits = workerData.limits as ScriptLimits
 const code = workerData.code as string
 const pending = new Map<number, { resolve: (json: string) => void; reject: (error: Error) => void }>()
 let nextId = 0
@@ -10,7 +9,7 @@ parentPort!.on('message', (message: { id: number; json?: string; error?: string 
   const p = pending.get(message.id)
   if (!p) return
   pending.delete(message.id)
-  if (message.error) p.reject(new Error(message.error))
+  if (typeof message.error === 'string') p.reject(new Error(message.error))
   else p.resolve(message.json ?? 'null')
 })
 const aws: ScriptAws = (service, action, params, opts) => new Promise((resolve, reject) => {
@@ -18,16 +17,12 @@ const aws: ScriptAws = (service, action, params, opts) => new Promise((resolve, 
   pending.set(id, { resolve, reject })
   parentPort!.postMessage({ type: 'aws', id, service, action, params: JSON.stringify(params), opts: JSON.stringify(opts) })
 })
-class ScriptClock {
-  elapsed(): number { return 0 }
-}
 async function load(): Promise<QuickJSWASMModule> {
   const [core, variant] = await Promise.all([import('quickjs-emscripten-core'), import('@jitl/quickjs-singlefile-cjs-release-sync')])
   const mod = await core.newQuickJSWASMModuleFromVariant(variant as never)
   parentPort!.postMessage({ type: 'ready' })
   return mod
 }
-const leaks = { count: 0 }
 /** Installed before the script, then the raw host functions are gone from the global object. */
 const PRELUDE = `"use strict";
 (() => {
@@ -55,20 +50,16 @@ const PRELUDE = `"use strict";
 const wrap = (code: string): string =>
   `(async () => {\n${code}\n})().then((v) => { const s = JSON.stringify(v === undefined ? null : v); return typeof s === 'string' ? s : 'null'; })`
 
-async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortSignal; clock?: ScriptClock; limits?: ScriptLimits; onCalls?: (calls: number) => void } = {}): Promise<ScriptRun> {
-  const limits = opts.limits ?? (workerData.limits as ScriptLimits)
-  const clock = opts.clock ?? new ScriptClock()
+async function runInWorker(code: string, aws: ScriptAws): Promise<ScriptRun> {
+  const limits = workerData.limits as ScriptLimits
   const started = Date.now()
   const logs: string[] = []
   let logChars = 0
   let calls = 0
   let completed = 0
   if (code.length > limits.codeChars) return { ok: false, error: `代码太长（${code.length} 字符，上限 ${limits.codeChars}）`, cause: 'too-long', logs, calls, ms: 0 }
-  if (opts.signal?.aborted) return { ok: false, error: '已停止', cause: 'stopped', logs, calls, ms: 0 }
   const mod = await load()
-  if (opts.signal?.aborted) return { ok: false, error: '已停止', cause: 'stopped', logs, calls, ms: Date.now() - started }
   const stop = new AbortController()
-  const timedOut = (): boolean => clock.elapsed() >= limits.wallMs
   let sliceStart = Date.now()
   let sliceExceeded = false
   let cpuUsed = 0
@@ -112,7 +103,7 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
       rt.dispose()
     } catch {
       // A leaked handle makes QuickJS assert here; the instance is per script and the run is over either way.
-      leaks.count++
+      // A leaked handle can make QuickJS assert; this instance is already ending.
     }
   }
   const finish = (r: Pick<ScriptRun, 'ok' | 'value' | 'error' | 'cause'>): void => {
@@ -121,7 +112,6 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
     stop.abort()
     clearInterval(watch)
     if (nextPump) clearImmediate(nextPump)
-    opts.signal?.removeEventListener('abort', onAbort)
     settle({ ...r, logs, calls, ms: Date.now() - started })
     if (depth === 0) queueMicrotask(dispose)
   }
@@ -156,10 +146,10 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
     })
     const o = (e && typeof e === 'object' ? e : {}) as { name?: unknown; message?: unknown }
     const text = typeof o.message === 'string' ? `${typeof o.name === 'string' ? `${o.name}: ` : ''}${o.message}` : String(e)
-    if (stop.signal.aborted && !timedOut()) return { ok: false, error: '已停止', cause: 'stopped' }
+    if (stop.signal.aborted) return { ok: false, error: '已停止', cause: 'stopped' }
     if (sliceExceeded) return { ok: false, error: sliceText, cause: 'timeout' }
     if (cpuExceeded) return { ok: false, error: cpuText, cause: 'timeout' }
-    if (timedOut() || /interrupted/.test(text)) return { ok: false, error: timeoutText(), cause: 'timeout' }
+    if (/interrupted/.test(text)) return { ok: false, error: timeoutText(), cause: 'timeout' }
     if (/out of memory/i.test(text)) return { ok: false, error: `脚本内存超过 ${limits.memoryBytes >> 20} MB，已停止`, cause: 'memory' }
     return { ok: false, error: `脚本出错：${text.slice(0, 500)}`, cause: 'error' }
   }
@@ -175,16 +165,7 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
     })
   }
 
-  // Host calls beyond `concurrency` wait for a slot (Promise.all over 100 items is fine).
-  let active = 0
   let requests = 0
-  const waiting: (() => void)[] = []
-  const slot = (): Promise<void> => (active < limits.concurrency ? (active++, Promise.resolve()) : new Promise((resolve) => waiting.push(resolve)))
-  const release = (): void => {
-    const next = waiting.shift()
-    if (next) next()
-    else active--
-  }
 
   const str = (h: QuickJSHandle | undefined): string | null => (h && vm.typeof(h) === 'string' ? vm.getString(h) : null)
   const object = (text: string | null): Record<string, unknown> | null => {
@@ -216,14 +197,12 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
     else if (!params || !options) reject('aws()：params 和 opts 必须是 JSON 对象')
     else if (++requests > limits.maxCalls) reject(`aws() 调用次数超过上限（${limits.maxCalls} 次）`)
     else {
-      void slot()
+      void Promise.resolve()
         .then(() => {
           if (finished) throw new Error('已停止')
           calls++
-          opts.onCalls?.(calls)
           return aws(service, action, params, options, stop.signal)
         })
-        .finally(release)
         .then(
           (json) => {
             if (finished || !d.alive) return
@@ -254,8 +233,6 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
   vm.setProp(vm.global, '__log', logFn)
   logFn.dispose()
 
-  const onAbort = (): void => finish({ ok: false, error: '已停止', cause: 'stopped' })
-  opts.signal?.addEventListener('abort', onAbort, { once: true })
   // An idle script (waiting on calls) never hits the interrupt handler.
   const watch = setInterval(() => {
     if (sliceExceeded || cpuExceeded) finish({ ok: false, error: sliceExceeded ? sliceText : cpuText, cause: 'timeout' })
@@ -304,13 +281,14 @@ async function runInWorker(code: string, aws: ScriptAws, opts: { signal?: AbortS
   return done
 }
 
-void runInWorker(code, aws, { limits, clock: new ScriptClock() }).then(
+void runInWorker(code, aws).then(
   (result) => {
     if (result.ok) {
       const json = JSON.stringify(result.value)
       if (json.length > 12_000) result.value = { truncated: true, note: `返回值太大（${json.length} 字符，上限 12000），已丢弃。请只返回汇总。` }
     }
-    parentPort!.postMessage({ type: 'result', result: JSON.stringify(result) })
+    const { logs: _logs, ...wireResult } = result
+    parentPort!.postMessage({ type: 'result', result: JSON.stringify(wireResult) })
   },
   () => parentPort!.postMessage({ type: 'result', result: JSON.stringify({ ok: false, error: '脚本出错：沙箱内部错误', cause: 'error' }) })
 )

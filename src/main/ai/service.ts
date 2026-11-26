@@ -80,7 +80,7 @@ const RISK_LABEL = { low: '低', medium: '中', high: '高', destructive: '破�
 export interface AiServiceDeps {
   store: AiStore
   config: AiConfigStore
-  keys: Pick<KeyStore, 'get' | 'has' | 'set' | 'delete' | 'canPersist'>
+  keys: Pick<KeyStore, 'get' | 'has' | 'set' | 'delete' | 'canPersist'> & { clearPersisted?: () => string[] | void }
   models: MutableModels
   account: (id: string) => AwsAccount | undefined
   /** One AWS call with the account's credentials (main's credential pipeline; never seen by the model or renderer). */
@@ -221,12 +221,13 @@ export class AiService {
     const before = this.d.config.get()
     const after = this.d.config.save(input, (id) => this.d.account(id) !== undefined)
     this.commandKeys.clear()
-    // A key-mode switch moves the current key: memory-only takes it off the disk now, keychain saves it.
+    // A key-mode switch moves the current key: memory-only takes every provider key off disk.
     if (after.provider && after.keyMode !== before.keyMode && after.keyMode !== 'command') {
       const key = this.d.keys.get(after.provider)
       if (key) this.d.keys.set(after.provider, key, after.keyMode === 'keychain')
     }
-    return this.configView()
+    const dropped = after.keyMode === 'memory' && after.keyMode !== before.keyMode ? this.d.keys.clearPersisted?.() : undefined
+    return { ...this.configView(), ...(dropped?.length && { keyWarning: `这些服务商的密钥无法解密，已从磁盘移除，请重新填写：${dropped.join('、')}` }) }
   }
 
   setKey(key: string): SetKeyResult {
@@ -1127,9 +1128,8 @@ export class AiService {
     resources: ResourceCandidate[] = [],
     attachments: AttachmentData[] = []
   ): Promise<void> {
-    let contextHasAttachments = attachments.length > 0
     let storedRunUser = false
-    const safeError = (message: string): string => contextHasAttachments ? '附件请求失败，请检查模型和附件后重试' : this.clean(message, apiKey)
+    const safeError = (message: string): string => this.clean(message, apiKey)
     const reportError = (message: string): void => {
       const clean = safeError(message)
       if (this.d.store.conversationAccount(conversationId) !== undefined)
@@ -1237,7 +1237,6 @@ export class AiService {
             const include = imageSlots-- > 0
             const stored = include ? this.d.store.attachment(account.id, conversationId, a.id) : undefined
             if (stored?.bytes) {
-              contextHasAttachments = true
               estimatedImageTokens += imageTokenEstimate(stored.width, stored.height)
             }
             parts.unshift(stored?.bytes ? { type: 'image', data: Buffer.from(stored.bytes).toString('base64'), mimeType: stored.mime }
@@ -1246,7 +1245,7 @@ export class AiService {
           else {
             const include = fileBytes + info.size <= 100 * 1024
             const stored = include ? this.d.store.attachment(account.id, conversationId, a.id) : undefined
-            if (stored?.text) { fileBytes += stored.size; contextHasAttachments = true }
+            if (stored?.text) fileBytes += stored.size
             parts.unshift(stored?.text ? { type: 'text', text: attachmentFence(stored) } : { type: 'text', text: `[文件内容已省略: ${info.name}]` })
           }
         }
@@ -1420,9 +1419,9 @@ export class AiService {
           if (isRunUser) storedRunUser = true
           let m =
             live.stopReason === 'error' && live.errorMessage
-              ? { ...live, errorMessage: safeError(explain(live.errorMessage)) }
+              ? { ...live, errorMessage: safeError(explain(live.errorMessage)).slice(0, 500) }
               : isRunUser
-                ? { ...live, content: [{ type: 'text' as const, text }], ...(page && { page: { label: page.label, url: page.url } }), ...(resources.length && { resources }), ...(attachments.length && { attachments: attachments.map((a) => ({ ...attachmentMeta(a), ...(a.thumb && { thumbDataUrl: `data:${sniffImage(a.thumb) ?? 'image/jpeg'};base64,${Buffer.from(a.thumb).toString('base64')}` }) })) }) }
+                ? { ...live, content: [{ type: 'text' as const, text }], ...(page && { page: { label: page.label, url: page.url } }), ...(resources.length && { resources }), ...(attachments.length && { attachments: attachments.map(attachmentMeta) }) }
                 : live
           if (m.role === 'assistant' && m.stopReason === 'error') m = { ...m, diagnosticText: diagnostic(requestEvents.at(-1)?.type === 'stalled' ? 'ModelRequestStalled' : 'ProviderError') }
           if (m.role === 'toolResult' && m.toolCallId && toolStarted.has(m.toolCallId)) {

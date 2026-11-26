@@ -162,9 +162,15 @@ describe('AWS CLI fallback', () => {
     })
   })
   it.each([
+    ['ListWebACLs', 'list-web-acls'],
+    ['ListHITs', 'list-hits'],
     ['DescribeDBInstances', 'describe-db-instances'],
     ['GetCostAndUsage', 'get-cost-and-usage'],
     ['ListAPIKeys', 'list-api-keys'],
+    ['ListObjectsV2', 'list-objects-v2'],
+    ['GetBucketPolicy', 'get-bucket-policy'],
+    ['DescribeIpv6Pools', 'describe-ipv6-pools'],
+    ['DescribeIPv6Pools', 'describe-i-pv6-pools'],
     ['CreateBudget', 'create-budget']
   ])('%s becomes %s', (name, want) => expect(cliOperation(name)).toBe(want))
 
@@ -265,8 +271,9 @@ describe('AWS CLI fallback', () => {
   })
 
   it('caps large output and terminates an aborted call', async () => {
-    const big = fake(`console.log(JSON.stringify({data:'x'.repeat(2_000_000)}))`)
-    expect(await cliCall(big.cli, creds, 'budgets', 'ListBudgets', {}, 'us-east-1', 1000)).toMatchObject({ truncated: true })
+    const big = fake(`console.log(JSON.stringify({AuthToken:'plain-secret',data:'x'.repeat(2_000_000)}))`)
+    const truncated = await cliCall(big.cli, creds, 'budgets', 'ListBudgets', {}, 'us-east-1', 1000)
+    expect(truncated).toEqual({ truncated: true, note: '输出超过 1MB，请缩小范围' })
     const slow = fake(`setInterval(() => {}, 1000)`)
     const controller = new AbortController()
     const pending = cliCall(slow.cli, creds, 'budgets', 'ListBudgets', {}, 'us-east-1', 1000, controller.signal)

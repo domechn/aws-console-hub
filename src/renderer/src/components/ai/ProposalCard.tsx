@@ -138,7 +138,7 @@ export function ProposalCard({ proposal: p, disabled, older = false, accountColo
         </div>
       )}
 
-      <CardView card={card} pendingProposal={live} accountColor={accountColor} onLink={onLink} onAction={async () => ({ ok: false, error: '' })} />
+      <CardView card={card} accountColor={accountColor} onLink={onLink} onAction={async () => ({ ok: false, error: '' })} />
       {ids.length > 0 && <details className="ai-proposal-ids"><summary>提案 ID 与参数校验</summary>{ids.map((i, n) => <div key={n}>{i.value}</div>)}</details>}
 
       {p.outcome && !live && <div className="ai-proposal-outcome">{p.outcome}</div>}

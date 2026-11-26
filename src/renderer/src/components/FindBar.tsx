@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FindResult } from '../../../shared/types'
 import { IconChevronDown, IconChevronUp, IconClose } from './icons'
+import { isComposingKey } from '../keyboard'
 
 interface Props {
   query: string
@@ -51,6 +52,7 @@ export function FindBar({ query, onQueryChange, focusToken, onClose }: Props): R
         spellCheck={false}
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
+          if (isComposingKey(e.nativeEvent)) return
           if (e.key === 'Enter') {
             e.preventDefault()
             step(!e.shiftKey)

@@ -151,7 +151,7 @@ export function migrate(db: SqlDatabase): void {
 export function openAiDb(file = path.join(app.getPath('userData'), 'ai.sqlite')): SqlDatabase {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const db = new DatabaseSync(file)
-  db.exec('pragma journal_mode = wal; pragma foreign_keys = on;')
+  db.exec('pragma journal_mode = wal; pragma foreign_keys = on; pragma secure_delete = on;')
   try {
     migrate(db)
   } catch (err) {
@@ -159,6 +159,10 @@ export function openAiDb(file = path.join(app.getPath('userData'), 'ai.sqlite'))
     throw err
   }
   return db
+}
+
+export function closeAiDb(db: SqlDatabase): void {
+  db.close()
 }
 
 export interface StoredMessage {
@@ -361,17 +365,25 @@ export class AiStore {
     const usage = count('delete from usage where t < ?', o.now - USAGE_KEEP_DAYS * DAY)
     const last = Number((this.db.prepare("select value from meta where key = 'vacuumed_at'").get() as { value?: string } | undefined)?.value ?? 0)
     if (audit + conversations + usage > 0 && o.now - last > VACUUM_EVERY_MS) this.vacuum(o.now)
+    else if (conversations > 0) this.db.exec('pragma wal_checkpoint(truncate)')
     return { audit, conversations }
   }
 
   private vacuum(now: number): void {
     this.db.prepare("insert into meta (key, value) values ('vacuumed_at', ?) on conflict (key) do update set value = excluded.value").run(String(now))
     this.db.exec('vacuum')
+    this.db.exec('pragma wal_checkpoint(truncate)')
   }
 
   /** "删除全部 AI 数据": conversations (messages cascade) and usage; the audit log only when asked. Then vacuum. */
   deleteAll(o: { audit: boolean; now: number }): void {
-    this.db.exec(`begin; delete from conversations; delete from usage;${o.audit ? ' delete from audit;' : ''} commit;`)
+    this.db.exec('begin')
+    try {
+      this.db.exec(`delete from conversations; delete from usage;${o.audit ? ' delete from audit;' : ''} commit;`)
+    } catch (err) {
+      this.db.exec('rollback')
+      throw err
+    }
     this.vacuum(o.now)
   }
 

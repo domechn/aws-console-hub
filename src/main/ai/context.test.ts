@@ -43,6 +43,22 @@ describe('compactContext', () => {
     expect(estimateTokens([user('x'.repeat(3000))])).toBeGreaterThan(1000)
     expect(estimateTokens([{ role: 'user', content: [{ type: 'image', data: 'a'.repeat(100_000), mimeType: 'image/jpeg' }] }])).toBeGreaterThanOrEqual(1600)
   })
+
+  it('compacts a large tool history within 100 ms', () => {
+    const ms = [sys, ...Array.from({ length: 20 }, (_, i) =>
+      [user(`q${i}`), ...Array.from({ length: 10 }, () => [call, result('r'.repeat(11_000))]).flat(), answer]).flat()]
+    const start = performance.now()
+    const out = compactContext(ms, 1800)
+    expect(performance.now() - start).toBeLessThan(100)
+    expect(out[0]).toBe(sys)
+  })
+
+  it('elides older results in the latest turn when it alone exceeds the budget', () => {
+    const ms = [sys, user('latest'), ...Array.from({ length: 10 }, (_, i) => [call, result(`${i}${'r'.repeat(3000)}`)]).flat()]
+    const out = compactContext(ms, 2000)
+    expect(resultTexts(out).slice(0, 7).every((t) => t.startsWith('[已省略'))).toBe(true)
+    expect(resultTexts(out).slice(-3).every((t) => !t.startsWith('[已省略'))).toBe(true)
+  })
 })
 
 describe('mergeUserTurns', () => {

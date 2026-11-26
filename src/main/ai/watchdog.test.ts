@@ -12,6 +12,11 @@ function source(events: AssistantMessageEvent[] = []) {
 }
 
 describe('model request watchdog', () => {
+  it('finishes after an event observer throws', async () => {
+    const stream = source([{ type: 'done', reason: 'stop', message: fauxAssistantMessage('ok') }])
+    const reply = await watchedStream(() => stream, model, undefined, { firstEventMs: 100, idleMs: 100 }, () => { throw new Error('audit failed') })
+    expect((await reply.result()).content).toEqual([{ type: 'text', text: 'ok' }])
+  })
   it('retries a second request with no event once, then reports a retryable error', async () => {
     vi.useFakeTimers()
     try {

@@ -1,13 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { AttachmentMeta } from '../../../../shared/ai'
 import { formatSize, safeImageSrc } from './attachments'
+
+export const LightboxContext = createContext<(open: boolean) => void>(() => {})
 
 export function lightboxOpened(before: number | null, after: number | null): boolean { return before === null && after !== null }
 
 export function attachmentFocusTarget(root: HTMLElement | null, id: string | null): HTMLElement | null {
   const available = (element: HTMLElement): boolean => !(element as HTMLButtonElement).disabled && !element.closest('[inert], [aria-hidden="true"]')
   const current = id ? [...root?.querySelectorAll<HTMLButtonElement>('button[data-attachment-id]') ?? []].find((button) => button.dataset.attachmentId === id && available(button)) : null
-  return current ?? [...root?.closest('.ai-msg')?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? []].find(available) ?? null
+  return current ?? [...root?.closest('.ai-user-turn, .ai-msg')?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? []].find(available) ?? null
 }
 
 export function MessageAttachments({ accountId, conversationId, attachments, onCopy, editing = false, previewOnly = false, onRemove }: {
@@ -22,6 +25,7 @@ export function MessageAttachments({ accountId, conversationId, attachments, onC
   const images = attachments.filter((a) => a.kind === 'image')
   const files = attachments.filter((a) => a.kind === 'file')
   const [imageIndex, setImageIndex] = useState<number | null>(null)
+  const onLightbox = useContext(LightboxContext)
   const [fullImage, setFullImage] = useState<{ id: string; url: string } | null>(null)
   const [openFile, setOpenFile] = useState<string | null>(null)
   const [fileText, setFileText] = useState('')
@@ -56,6 +60,11 @@ export function MessageAttachments({ accountId, conversationId, attachments, onC
     return () => { cancelled = true }
   }, [accountId, conversationId, openFile])
   const open = imageIndex !== null
+  useEffect(() => {
+    if (!open) return
+    onLightbox(true)
+    return () => onLightbox(false)
+  }, [open, onLightbox])
   useEffect(() => {
     if (lightboxOpened(previousOpen.current, imageIndex)) closeRef.current?.focus()
     previousOpen.current = imageIndex
@@ -95,7 +104,7 @@ export function MessageAttachments({ accountId, conversationId, attachments, onC
       {a.truncated && <small>已截断</small>}
       {openFile === a.id && <div className="ai-file-preview">{error || fileText ? <><pre>{error || fileText}</pre>{fileText && <button type="button" onClick={() => onCopy(fileText)}>复制</button>}</> : '正在读取…'}</div>}
     </div>)}
-    {imageIndex !== null && images[imageIndex] && <div ref={dialogRef} className="ai-lightbox" onClick={(e) => { if (e.target === e.currentTarget) close() }} role="dialog" aria-modal="true" aria-label={`查看图片 ${images[imageIndex].name}`} onKeyDown={(e) => {
+    {imageIndex !== null && images[imageIndex] && createPortal(<div ref={dialogRef} className="ai-lightbox" onClick={(e) => { if (e.target === e.currentTarget) close() }} role="dialog" aria-modal="true" aria-label={`查看图片 ${images[imageIndex].name}`} onKeyDown={(e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() }
       if (e.key === 'ArrowLeft') { e.preventDefault(); setImageIndex((i) => i === null ? null : Math.max(0, i - 1)) }
       if (e.key === 'ArrowRight') { e.preventDefault(); setImageIndex((i) => i === null ? null : Math.min(images.length - 1, i + 1)) }
@@ -115,6 +124,6 @@ export function MessageAttachments({ accountId, conversationId, attachments, onC
           {images.length > 1 && <button type="button" className="ai-lightbox-next" disabled={imageIndex === images.length - 1} onClick={() => setImageIndex(imageIndex + 1)} aria-label="下一张">→</button>}
         </div>
       </div>
-    </div>}
+    </div>, document.body)}
   </div>
 }

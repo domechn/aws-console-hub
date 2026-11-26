@@ -71,6 +71,8 @@ describe('input routing', () => {
   it.each([
     ['rich text with a preview image', { text: 'cells', html: '<table>x</table>', files: [{ type: 'image/png' }] }, false],
     ['html with an image', { text: '', html: '<b>x</b>', files: [{ type: 'image/png' }] }, false],
+    ['copied image HTML', { text: '', html: '<img src="image.png">', files: [{ type: 'image/png' }] }, true],
+    ['script-only HTML', { text: '', html: '<script>hidden</script><img src="image.png">', files: [{ type: 'image/png' }] }, true],
     ['whitespace text with an image', { text: ' ', html: '', files: [{ type: 'image/png' }] }, false],
     ['screenshot', { text: '', html: '', files: [{ type: 'image/png' }] }, true],
     ['a file alongside text', { text: 'caption', html: '', files: [{ type: 'text/plain' }] }, true],

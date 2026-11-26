@@ -1,6 +1,53 @@
-import type { AiEvent, ChatItem, ResourceCandidate, ResourceRef } from '../../../../shared/ai'
+import type { AiEvent, ChatItem, ConversationSummary, ResourceCandidate, ResourceRef } from '../../../../shared/ai'
 import type { Block } from '../../../../shared/cards'
-import { restoreFailedSend } from './Composer'
+import { restoreFailedSend, type draftStore } from './Composer'
+import { turnActionsAt } from './MessageActions'
+import { applyEvent } from '../../ai'
+
+export function flushPendingDelta(items: ChatItem[], text: string, event: AiEvent): ChatItem[] {
+  const before = text ? applyEvent(items, { type: 'text-delta', text }) : items
+  return event.type === 'done' ? before : applyEvent(before, event)
+}
+
+export function forgetDraftScope<T>(drafts: Pick<ReturnType<typeof draftStore>, 'delete'>, resources: Map<string, T>, scope: string): void {
+  drafts.delete(scope)
+  resources.delete(scope)
+}
+
+export function mergeRunning(current: ReadonlySet<string>, list: ConversationSummary[]): ReadonlySet<string> {
+  const next = new Set(current)
+  for (const conversation of list) if (conversation.status?.running) next.add(conversation.id)
+  return next
+}
+
+export function shouldFollowScroll(sticking: boolean, previousTop: number, top: number, gap: number): boolean {
+  if (top < previousTop - 1) return false
+  if (gap < 60) return true
+  return sticking
+}
+
+export function itemPositions(items: ChatItem[]): { index: Map<ChatItem, number>; user: number[]; older: boolean[]; actions: Map<number, ReturnType<typeof turnActionsAt>> } {
+  const index = new Map(items.map((item, i) => [item, i]))
+  const user: number[] = []
+  const older: boolean[] = []
+  const actions = new Map<number, ReturnType<typeof turnActionsAt>>()
+  let currentUser = -1
+  let lastUser = -1
+  const nextNonReply: (ChatItem | undefined)[] = []
+  let next: ChatItem | undefined
+  for (let i = items.length - 1; i >= 0; i--) {
+    nextNonReply[i] = next
+    if (items[i].kind !== 'replies') next = items[i]
+  }
+  for (let i = 0; i < items.length; i++) if (items[i].kind === 'user') lastUser = i
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].kind === 'user') currentUser = i
+    user[i] = currentUser
+    older[i] = i < lastUser
+    if (items[i].kind !== 'user' && items[i].kind !== 'replies' && (!nextNonReply[i] || nextNonReply[i]?.kind === 'user')) actions.set(i, turnActionsAt(items, i, currentUser))
+  }
+  return { index, user, older, actions }
+}
 
 export function modelWaitingText(state: { status: 'waiting' | 'retrying' | 'received'; startedAt: number } | undefined, now: number, previousNow = now - 1000): { visual: string; announcement: string } {
   if (!state || state.status === 'received') return { visual: '', announcement: '' }
@@ -44,6 +91,19 @@ export function resultChange(items: ChatItem[], id: string): Extract<Block, { ty
   const proposal = items.find((i) => i.kind === 'proposal' && i.proposal.id === id.slice(2))
   if (proposal?.kind !== 'proposal' || proposal.proposal.card.origin !== 'system') return null
   return proposal.proposal.card.blocks.find((b): b is Extract<Block, { type: 'change' }> => b.type === 'change' && !!b.rows?.length) ?? null
+}
+
+export function resultChanges(items: ChatItem[]): Map<string, Extract<Block, { type: 'change' }>> {
+  const proposals = new Map(items.flatMap((item) => item.kind === 'proposal' ? [[item.proposal.id, item.proposal] as const] : []))
+  const changes = new Map<string, Extract<Block, { type: 'change' }>>()
+  for (const item of items) {
+    if (item.kind !== 'card' || !item.id.startsWith('r-') || item.card?.origin !== 'system' || !item.card.title?.startsWith('已执行')) continue
+    const proposal = proposals.get(item.id.slice(2))
+    if (proposal?.card.origin !== 'system') continue
+    const change = proposal.card.blocks.find((block): block is Extract<Block, { type: 'change' }> => block.type === 'change' && !!block.rows?.length)
+    if (change) changes.set(item.id, change)
+  }
+  return changes
 }
 
 export function pendingDecisionCount(items: ChatItem[], now = Date.now()): number {

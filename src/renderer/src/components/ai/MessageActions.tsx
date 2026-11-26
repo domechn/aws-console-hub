@@ -9,11 +9,12 @@ export function fromUserIndex(items: ChatItem[], index: number): number {
 export const isOlder = (items: ChatItem[], index: number): boolean => items.slice(index + 1).some((item) => item.kind === 'user')
 
 /** The bar belongs to the complete turn, after its cards, with the last assistant item's cumulative usage. */
-export function turnActionsAt(items: ChatItem[], index: number): { userIndex: number; text: string; ordinal?: number; feedback?: 'up' | 'down' | null; model?: string; usage?: Extract<ChatItem, { kind: 'assistant' }>['usage'] } | null {
+export function turnActionsAt(items: ChatItem[], index: number, knownUserIndex?: number): { userIndex: number; text: string; ordinal?: number; feedback?: 'up' | 'down' | null; model?: string; usage?: Extract<ChatItem, { kind: 'assistant' }>['usage'] } | null {
   if (items[index]?.kind === 'user' || items[index]?.kind === 'replies') return null
-  const next = items.slice(index + 1).find((item) => item.kind !== 'replies')
+  let next: ChatItem | undefined
+  for (let i = index + 1; i < items.length; i++) if (items[i].kind !== 'replies') { next = items[i]; break }
   if (next && next.kind !== 'user') return null
-  const userIndex = fromUserIndex(items, index)
+  const userIndex = knownUserIndex ?? fromUserIndex(items, index)
   if (userIndex < 0) return null
   if (items[userIndex].kind === 'user' && items[userIndex].cardAction) return null
   const answers = items.slice(userIndex + 1, index + 1).filter((item): item is Extract<ChatItem, { kind: 'assistant' }> => item.kind === 'assistant')

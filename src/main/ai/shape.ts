@@ -46,7 +46,9 @@ export function redactStructured(value: unknown, key = '', service = '', action 
     const last = typeof source.label === 'string' ? source.label.split(' › ').at(-1) : typeof source.item === 'string' ? source.item.split(' › ').at(-1) : ''
     const rowSecret = displaySecret(last ?? '')
     return Object.fromEntries(Object.entries(source).map(([k, v]) => [k,
-      rowSecret && ['value', 'before', 'after'].includes(k) ? '[redacted]' : redactStructured(v, k, service, action)
+      rowSecret && ['value', 'before', 'after'].includes(k) ? '[redacted]'
+        : source.type === 'text' && k === 'text' && typeof v === 'string' ? redactSecrets(v)
+          : redactStructured(v, k, service, action)
     ]))
   }
   return value

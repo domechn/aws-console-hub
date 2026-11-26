@@ -4,6 +4,27 @@ import type { ApprovalView } from '../../../../shared/ai'
 
 vi.stubGlobal('window', { api: { ai: {} } })
 const { Item, QueueView } = await import('./AssistantPanel')
+const { draftStore } = await import('./Composer')
+
+it('removes a deleted conversation draft without touching another conversation', () => {
+  const drafts = draftStore()
+  drafts.set('a/old', 'remove')
+  drafts.set('a/keep', 'keep')
+  drafts.delete('a/old')
+  expect(drafts.get('a/old')).toBe('')
+  expect(drafts.get('a/keep')).toBe('keep')
+})
+
+it('clears drafts for one account, including its new conversation', () => {
+  const drafts = draftStore()
+  drafts.set('a/', 'new')
+  drafts.set('a/old', 'old')
+  drafts.set('b/keep', 'keep')
+  drafts.deletePrefix('a/')
+  expect(drafts.get('a/')).toBe('')
+  expect(drafts.get('a/old')).toBe('')
+  expect(drafts.get('b/keep')).toBe('keep')
+})
 
 it('shows queued user messages and a per-item cancellation control', () => {
   const html = renderToStaticMarkup(<QueueView queue={[{ id: 'q1', text: '<b>next</b>' }]} onCancel={() => {}} />)

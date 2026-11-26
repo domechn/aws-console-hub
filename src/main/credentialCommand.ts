@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import os from 'node:os'
 import { userCommandEnv } from './ambientEnv'
 
@@ -151,7 +152,7 @@ export function loginPath(shell: string): Promise<string | undefined> {
     const child = execFile(
       shell,
       ['-ilc', `printf '${PATH_MARKER}%s${PATH_MARKER}' "$PATH"`],
-      { cwd: os.homedir(), timeout: PATH_TIMEOUT_MS },
+      { cwd: os.homedir(), timeout: PATH_TIMEOUT_MS, killSignal: 'SIGKILL' },
       // A broken rc file can make the shell exit non-zero after printing PATH anyway.
       (_err, stdout) => resolve(parsePathOutput(stdout))
     )
@@ -164,18 +165,33 @@ export function loginPath(shell: string): Promise<string | undefined> {
 /** zsh / bash, fish, and sh / dash wordings. */
 const NOT_FOUND_RE = /command not found|unknown command|: not found/i
 
+function killProcessGroup(child: ChildProcess): void {
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+      return
+    } catch {
+      // The group may already have exited.
+    }
+  }
+  child.kill('SIGKILL')
+}
+
 /** Run one command line through the login shell and resolve its stdout. Errors carry stderr only, never stdout. */
 async function runInLoginShell(line: string, env: Record<string, string>, what: string): Promise<string> {
+  if (process.platform === 'win32') throw new Error('Windows 暂不支持凭证命令；请使用 macOS 或 Linux')
   const shell = process.env.SHELL || '/bin/sh'
   const path = await loginPath(shell)
   return new Promise((resolve, reject) => {
+    let timedOut = false
     const child = execFile(
       shell,
       ['-lc', line],
-      { cwd: os.homedir(), timeout: COMMAND_TIMEOUT_MS, env: { ...userCommandEnv(), ...(path && { PATH: path }), ...env } },
+      { cwd: os.homedir(), detached: true, encoding: 'utf8', env: { ...userCommandEnv(), ...(path && { PATH: path }), ...env } } as import('node:child_process').ExecFileOptionsWithStringEncoding,
       (err, stdout, stderr) => {
+        clearTimeout(timer)
         if (err) {
-          const detail = err.killed ? `超时（${COMMAND_TIMEOUT_MS / 1000} 秒）` : stderr.trim() || err.message
+          const detail = timedOut ? `超时（${COMMAND_TIMEOUT_MS / 1000} 秒）` : stderr.trim() || err.message
           const hint = NOT_FOUND_RE.test(stderr)
             ? `\n提示：应用使用从登录 shell（$SHELL -il）读到的 PATH。命令装在别处时，请在${what}里写它的绝对路径（在终端里用 \`command -v 命令名\` 查看）。`
             : ''
@@ -185,6 +201,10 @@ async function runInLoginShell(line: string, env: Record<string, string>, what: 
         resolve(stdout)
       }
     )
+    const timer = setTimeout(() => {
+      timedOut = true
+      killProcessGroup(child)
+    }, COMMAND_TIMEOUT_MS)
     // A command that prompts gets EOF instead of hanging until the timeout.
     child.stdin?.end()
   })

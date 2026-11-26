@@ -39,6 +39,7 @@ const { Type, calculateCost, fauxProvider, fauxAssistantMessage, fauxText, fauxT
 const { APP_IDENTITY, createAppAgent, createAppModels, testModel } = await import('../src/main/ai/providers.ts')
 const { runScript } = await import('../src/main/ai/sandbox.ts')
 const smokeModules = mkdtempSync(join(fileURLToPath(new URL('../', import.meta.url)), '.ai-smoke-modules-'))
+process.on('exit', () => rmSync(smokeModules, { recursive: true, force: true }))
 await build({
   entryPoints: [fileURLToPath(new URL('../src/main/ai/aws.ts', import.meta.url)), fileURLToPath(new URL('../src/main/ai/changes/engine.ts', import.meta.url))],
   outdir: smokeModules,

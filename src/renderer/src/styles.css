@@ -38,11 +38,11 @@ body {
   align-items: center;
   gap: 16px;
   height: 52px;
-  /* left padding clears the traffic lights, with room to breathe after them */
-  padding: 0 14px 0 96px;
+  padding: 0 14px;
   background: var(--bg-sunken);
   border-bottom: 1px solid var(--border);
 }
+.app[data-platform="mac"] .topbar { padding-left: 96px; }
 
 .topbar button {
   -webkit-app-region: no-drag;
@@ -209,6 +209,41 @@ body {
   color: var(--text);
 }
 
+.tab-context-menu {
+  -webkit-app-region: no-drag;
+  position: fixed;
+  z-index: 101;
+  width: 208px;
+  padding: 4px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--popover-shadow);
+}
+
+.tab-context-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tab-context-menu button:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.tab-context-menu button:disabled {
+  color: var(--text-dim);
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* ---------- account switcher ---------- */
 
 /* Clear, unlike other backdrops: it reads as a dropdown under its button, not a dialog. */
@@ -218,11 +253,11 @@ body {
   -webkit-app-region: no-drag;
 }
 
-/* Lines up under .account-switch, which starts at the top bar's 96px inset. */
+/* Lines up under .account-switch on each platform. */
 .switcher {
   position: absolute;
   top: 46px;
-  left: 90px;
+  left: 8px;
   width: 400px;
   max-height: calc(100vh - 70px);
   display: flex;
@@ -233,6 +268,7 @@ body {
   box-shadow: var(--shadow);
   overflow: hidden;
 }
+.app[data-platform="mac"] .switcher { left: 90px; }
 
 .switcher input {
   flex: none;
@@ -1286,7 +1322,6 @@ button.primary:disabled {
   font-size: 12px;
 }
 
-.ai-conv-select,
 .ai-rename {
   flex: 1;
   min-width: 0;
@@ -1323,7 +1358,6 @@ button.primary:disabled {
 
 .ai-icon-btn:focus-visible,
 .ai-text-btn:focus-visible,
-.ai-conv-select:focus-visible,
 .ai-sugg-i:focus-visible,
 .ai-reply:focus-visible,
 .ai-composer button:focus-visible,

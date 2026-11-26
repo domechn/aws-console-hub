@@ -9,8 +9,7 @@
 import { Type } from 'typebox'
 import type { Risk } from '../../../shared/ai'
 import { writeTier } from '../classify'
-import { redactSecrets } from '../redact'
-import { displayParams, paramFields, scrub } from '../shape'
+import { displayParams, paramFields } from '../shape'
 import { templateCategory } from './cfn'
 import type { ChangeAdapter, Consequence } from './common'
 
@@ -31,11 +30,11 @@ function targetsOf(p: Record<string, unknown>): string[] {
 /** Rows the card has room for; the raw JSON (always complete) holds the rest. */
 const MAX_PARAM_ROWS = 299
 
-/** The response as one bounded line for the result card and the model: no $metadata, secrets masked. */
+/** Only response field names enter the result card and model; generic APIs can return secrets under plain keys. */
 export function responseSummary(response: unknown): string {
-  const s = redactSecrets(JSON.stringify(scrub(response)) ?? '')
-  if (!s || s === '{}' || s === 'null') return ''
-  return s.length > 400 ? `${s.slice(0, 400)}…` : s
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return '已提交'
+  const keys = Object.keys(response).filter((key) => key !== '$metadata')
+  return keys.length ? `返回字段：${keys.join('、').slice(0, 400)}` : '已提交'
 }
 
 /**

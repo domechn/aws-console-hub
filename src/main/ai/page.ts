@@ -10,6 +10,7 @@ import { redactSecrets } from './redact'
 
 /** Query / hash parameters dropped by name: sign-in tokens, OAuth codes, signatures. */
 const SECRET_PARAM = /token|signin|credential|session|secret|password|auth|code|state|key|sig|nonce/i
+const REGION_ID = /^[a-z]{2}(?:-[a-z0-9]+)+-\d{1,2}$/
 
 /** Mixed-case base64-ish runs (session tokens, signatures) or a JWT; lowercase names (buckets, ids) never match. */
 function looksLikeToken(v: string): boolean {
@@ -63,7 +64,8 @@ export function pageContext(tab: { url: string; title: string } | null): PageCon
   const title = redactSecrets(tab.title.replace(/\s+/g, ' ').trim()).slice(0, 200)
   const resource = parseConsoleUrl(url)
   const page = resource ?? parseConsolePage(url)
-  const region = page?.region ?? new URL(url).searchParams.get('region') ?? 'global'
+  const rawRegion = page?.region ?? new URL(url).searchParams.get('region') ?? 'global'
+  const region = REGION_ID.test(rawRegion) ? rawRegion : 'global'
   if (!page) {
     const label = isConsoleHome(url) ? 'Console 首页' : title ? (title.length > 40 ? `${title.slice(0, 40)}…` : title) : 'AWS Console'
     return { url, title, region, label }
@@ -103,7 +105,7 @@ export function pagePromptSection(p: { on: boolean; context: PageContext | null;
   const c = p.context
   const json = JSON.stringify({ url: c.url, title: c.title, region: c.region, ...(c.resource && { resource: c.resource }), ...(c.route && { page: c.route }) })
   const target = c.resource
-    ? `先用 ${LOOKUP[`${c.resource.service}/${c.resource.resourceType}`] ?? 'aws_read 对应的 Describe / Get 操作'} 查询这个资源（region 用 ${c.region === 'global' ? '当前 region' : c.region}），再回答。`
+    ? `先用 ${LOOKUP[`${c.resource.service}/${c.resource.resourceType}`] ?? 'aws_read 对应的 Describe / Get 操作'} 查询这个资源（region 用 ${REGION_ID.test(c.region) ? c.region : '当前 region'}），再回答。`
     : c.route
       ? '这是一个列表或功能页面，不是单个资源；需要具体资源时先查询或问用户。'
       : `${isConsoleHome(c.url) ? '这是 AWS Console 首页，不是某个服务或资源的页面' : '应用没能从地址识别出服务页面或资源，只知道上面的地址和标题'}；用户问「这个 / 当前」的资源时，先问清楚是哪个资源（或用工具查询后让用户确认），不要猜。`

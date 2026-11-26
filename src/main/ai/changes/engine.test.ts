@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AwsAccount } from '../../../shared/types'
 import { resultCard } from './card'
-import { createChangeSet, templateProblem } from './cfn'
+import { createChangeSet, templateCategory, templateProblem } from './cfn'
+import { responseSummary } from './generic'
 import { startInstances } from './ec2'
 import { putBucketVersioning } from './services'
 import { policyProblem, principalArn, PROPOSAL_LIMITS, ProposalEngine, READ_ONLY_MESSAGE, type ProposeInput } from './engine'
@@ -105,6 +106,11 @@ describe('propose: refusals send nothing to AWS', () => {
 })
 
 describe('generic proposals: writes without an adapter ask the user instead of being refused', () => {
+  it('reports only response keys so plain named secret values never enter the result', () => {
+    expect(responseSummary({ id: 'appsync-key-value', value: 'api-gateway-key-value', Nested: { Secret: 'nested-secret' }, $metadata: { requestId: 'request-1' } })).toBe('返回字段：id、value、Nested')
+    expect(responseSummary({})).toBe('已提交')
+    expect(responseSummary(null)).toBe('已提交')
+  })
   const requestOf = (view: { card: { blocks: { type: string }[] } }) =>
     view.card.blocks.find((b) => b.type === 'change') as { type: 'change'; kind: string; summary: string; fields: { label: string; value: string }[]; raw: string } | undefined
 
@@ -288,7 +294,7 @@ describe('generic proposals: writes without an adapter ask the user instead of b
     await expect(s.engine.confirm('acc-1', 'conv-1', view.id, 'sns:publish')).rejects.toThrow('不一致')
     expect(s.fake.writes()).toEqual([])
     const out = await s.engine.confirm('acc-1', 'conv-1', view.id, 'sns:Publish')
-    expect(out).toMatchObject({ status: 'succeeded', requestId: 'req-pub', summary: expect.stringContaining('m-1') })
+    expect(out).toMatchObject({ status: 'succeeded', requestId: 'req-pub', summary: '返回字段：MessageId' })
     expect(s.fake.writes().map((w) => [w.service, w.action, w.params])).toEqual([['sns', 'Publish', params]])
     await expect(s.engine.confirm('acc-1', 'conv-1', view.id, 'sns:Publish')).rejects.toThrow('已经执行过了')
     expect(s.fake.writes()).toHaveLength(1)
@@ -818,6 +824,39 @@ describe('CloudFormation change sets', () => {
     expect(s.created).toEqual([])
     expect(s.fake.calls).toEqual([])
     expect(templateProblem('Resources:\n  B:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: logs')).toBeNull()
+    expect(templateProblem(String.raw`"Bucket\nName": logs`)).toContain('请避免使用转义后重试')
+  })
+
+  it.each([
+    String.raw`{"Resources":{"F":{"Properties":{"R\u006fle":"arn:x"}}}}`,
+    String.raw`{"Resources":{"I":{"Properties":{"U\u0073erData":"script"}}}}`,
+    String.raw`{"T\u0072ansform":"Macro","Resources":{}}`,
+    String.raw`{"Resources":{"F":{"Properties":{"Fn::T\u0072ansform":{"Name":"Macro"}}}}}`,
+    String.raw`Resources:
+  F:
+    Properties:
+      "R\x6fle": arn:x`,
+    String.raw`Resources:
+  I:
+    Properties:
+      "U\u0073erData": script`,
+    String.raw`"T\x72ansform": Macro
+Resources: {}`,
+    String.raw`Resources:
+  F:
+    Properties:
+      "Fn::T\u0072ansform": {Name: Macro}`,
+    '"Trans\\\nform": Macro\nResources: {}',
+    String.raw`"Trans\nform": Macro`,
+    String.raw`"Trans\Nform": Macro`,
+    String.raw`"Trans\_form": Macro`,
+    String.raw`"Trans\Lform": Macro`
+  ])('refuses escaped sensitive template content before CreateChangeSet: %s', async (TemplateBody) => {
+    const s = cfn([])
+    expect(templateCategory(TemplateBody)).toBeTruthy()
+    await expect(s.propose({ service: 'cloudformation', action: 'CreateChangeSet', params: { StackName: 'app', TemplateBody } })).rejects.toThrow('模板不能由助手提交')
+    expect(s.created).toEqual([])
+    expect(s.fake.calls).toEqual([])
   })
 
   it('refuses a new template on a stack deployed with a service role (parameters only)', async () => {

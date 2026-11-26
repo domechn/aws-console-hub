@@ -12,7 +12,7 @@ vi.mock('./redact', async (importOriginal) => {
   return { ...original, redactSecrets: (text: string) => { redactedInputs.push(text); return original.redactSecrets(text) } }
 })
 
-const { AiStore, migrate, openAiDb } = await import('./db')
+const { AiStore, closeAiDb, migrate, openAiDb } = await import('./db')
 
 const KEY_ID = 'ASIAIOSFODNN7EXAMPLE'
 
@@ -36,6 +36,14 @@ describe('ai.sqlite', () => {
     db.exec('pragma user_version = 99')
     expect(() => migrate(db)).toThrow(/schema v99/)
   })
+  it('closes the AI database on shutdown', () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-close-'))
+    try {
+      const db = openAiDb(path.join(temp, 'ai.sqlite'))
+      closeAiDb(db)
+      expect(() => db.prepare('select 1')).toThrow()
+    } finally { fs.rmSync(temp, { recursive: true, force: true }) }
+  })
 
   it('rolls a failed migration back completely', () => {
     const db = new DatabaseSync(':memory:')
@@ -44,6 +52,53 @@ describe('ai.sqlite', () => {
     expect(db.prepare('pragma user_version').get()).toEqual({ user_version: 0 })
     expect(db.prepare("select name from sqlite_master where name = 'conversations'").get()).toBeUndefined()
     expect(() => db.exec('begin')).not.toThrow() // no transaction left dangling
+  })
+
+  it('removes deleted message text from the database and WAL after delete-all and retention prune', () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-erase-'))
+    const file = path.join(temp, 'ai.sqlite')
+    const marker = 'private-chat-marker-xyz'.repeat(20)
+    const bytes = () => [file, `${file}-wal`].filter(fs.existsSync).map((f) => fs.readFileSync(f).toString()).join('')
+    try {
+      const db = openAiDb(file)
+      const store = new AiStore(db)
+      let id = store.createConversation('a1')
+      for (let i = 0; i < 300; i++) store.addMessage(id, { role: 'user', content: marker })
+      store.deleteAll({ audit: false, now: Date.now() })
+      expect(bytes()).not.toContain(marker)
+      id = store.createConversation('a1')
+      for (let i = 0; i < 300; i++) store.addMessage(id, { role: 'user', content: marker })
+      expect(store.prune({ now: Date.now(), auditDays: 180, conversationDays: 0 }).conversations).toBe(1)
+      expect(bytes()).not.toContain(marker)
+      db.close()
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('preserves JSON-looking user text exactly', () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-json-'))
+    const db = openAiDb(path.join(temp, 'ai.sqlite'))
+    try {
+      const store = new AiStore(db)
+      const id = store.createConversation('a1')
+      const text = '{ "number": 9007199254740993, "label": "unchanged" }'
+      store.addMessage(id, { role: 'user', content: { role: 'user', content: [{ type: 'text', text }] } })
+      expect((store.messages(id)[0].content as { content: { text: string }[] }).content[0].text).toBe(text)
+    } finally { db.close(); fs.rmSync(temp, { recursive: true, force: true }) }
+  })
+  it('rolls back delete-all when a later delete fails', () => {
+    const db = new DatabaseSync(':memory:')
+    db.exec('pragma foreign_keys = on')
+    migrate(db)
+    const store = new AiStore(db)
+    const id = store.createConversation('a1')
+    store.addMessage(id, { role: 'user', content: 'keep me' })
+    db.exec("insert into usage (t, provider, model) values (1, 'p', 'm'); create trigger refuse_usage before delete on usage begin select raise(abort, 'refused'); end;")
+    expect(() => store.deleteAll({ audit: false, now: Date.now() })).toThrow('refused')
+    expect(store.messages(id)).toHaveLength(1)
+    expect(() => db.exec('begin; rollback')).not.toThrow()
+    db.close()
   })
 
   it('stores messages per account and clears them without touching the audit log', () => {

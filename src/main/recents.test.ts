@@ -57,4 +57,16 @@ describe('RecentsStore', () => {
     store.setDisplayName(item.key, 'Nice')
     expect(store.record('a', lambda(1))).toMatchObject({ pinned: true, displayName: 'Nice' })
   })
+
+  it('removes all entries for a deleted account and persists the result', () => {
+    const changed = vi.fn()
+    const store = new RecentsStore(changed)
+    store.record('a', lambda(1))
+    store.record('b', lambda(2))
+    store.removeAccount('a')
+    expect(store.list().map((item) => item.accountId)).toEqual(['b'])
+    store.flush()
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as Array<{ accountId: string }>).map((item) => item.accountId)).toEqual(['b'])
+    expect(changed).toHaveBeenCalled()
+  })
 })

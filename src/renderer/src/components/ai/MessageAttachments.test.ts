@@ -18,7 +18,7 @@ it('finds the current trigger after a render replaces the clicked button', () =>
 it('falls back to a focusable control in the same message when the trigger disappears', () => {
   const fallback = { dataset: {}, disabled: false, closest: () => null }
   const message = { querySelectorAll: () => [fallback] }
-  const root = { querySelectorAll: () => [], closest: () => message }
+  const root = { querySelectorAll: () => [], closest: (selector: string) => selector.includes('.ai-user-turn') ? message : null }
   expect(attachmentFocusTarget(root as unknown as HTMLElement, 'removed-image')).toBe(fallback)
 })
 

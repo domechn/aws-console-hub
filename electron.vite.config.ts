@@ -8,7 +8,7 @@ import { resolve } from 'node:path'
  */
 const CSP =
   // connect-src: the renderer never talks to the network itself; LLM and AWS calls run in the main process.
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
 
 export default defineConfig({
   // pi is ESM-only (no `require` export condition), so the CJS main bundle must inline it rather than require() it.

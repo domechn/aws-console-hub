@@ -40,6 +40,7 @@ describe('ConversationPopover', () => {
     expect(conversationKey('Enter', 7, 23, false)).toEqual({ open: 7 })
     expect(conversationKey('Escape', 7, 23, false)).toEqual({ close: true })
     expect(conversationKey('Backspace', 7, 23, true)).toEqual({ delete: 7 })
+    expect(conversationKey('Backspace', 7, 23, true, 'search')).toBeNull()
   })
   it('shows title search, grouped rows, current check, count and actions', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)

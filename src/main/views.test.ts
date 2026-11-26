@@ -45,7 +45,9 @@ class FakeView {
 
 let failNextView = false
 const clearStorageData = vi.fn(async () => {})
-vi.doMock('electron', () => ({ WebContentsView: FakeView, session: { fromPartition: () => ({ clearStorageData }) } }))
+const clearCache = vi.fn(async () => {})
+const showMessageBoxSync = vi.fn(() => 1)
+vi.doMock('electron', () => ({ WebContentsView: FakeView, dialog: { showMessageBoxSync }, session: { fromPartition: () => ({ clearStorageData, clearCache }) } }))
 const { ViewManager } = await import('./views')
 
 function setup() {
@@ -53,6 +55,8 @@ function setup() {
   made.length = 0
   failNextView = false
   clearStorageData.mockClear()
+  clearCache.mockClear()
+  showMessageBoxSync.mockClear()
   const states: Array<{ accountId: string; activeTabId: number; loading: boolean; tabs: Array<{ id: number; loading: boolean }> }> = []
   const signedOut: Array<{ accountId: string; tabId: number; returnTo: string | undefined }> = []
   const win = Object.assign(new EventEmitter(), {
@@ -257,6 +261,7 @@ describe('ViewManager destroyed tabs', () => {
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(made).toHaveLength(2)
     expect(clearStorageData).toHaveBeenCalledOnce()
+    expect(clearCache).toHaveBeenCalledOnce()
   })
 
   it('replaces a destroyed tab of a background account without changing the visible account', () => {
@@ -269,5 +274,130 @@ describe('ViewManager destroyed tabs', () => {
     expect(manager.activeId).toBe('account')
     expect(states.at(-1)?.accountId).toBe('background')
     expect(states.at(-1)?.activeTabId).toBe(made[2].webContents!.id)
+  })
+})
+
+describe('ViewManager navigation guards', () => {
+  it('reports a cancelled load so the caller can discard its session expiry', async () => {
+    const { manager, account } = setup()
+    made[0].webContents!.loadURL = async () => { throw new Error('ERR_ABORTED') }
+    await expect(manager.navigate(account, 'https://console.aws.amazon.com/')).resolves.toBe(false)
+  })
+
+  it('accepts a redirect-aborted load that reached a console page', async () => {
+    const { manager, account } = setup()
+    made[0].webContents!.loadURL = async () => {
+      made[0].webContents!.url = 'https://console.aws.amazon.com/ec2/home'
+      throw Object.assign(new Error('ERR_ABORTED'), { code: -3 })
+    }
+    await expect(manager.navigate(account, 'https://console.aws.amazon.com/')).resolves.toBe(true)
+  })
+
+  it('asks before leaving a page with unsaved changes', () => {
+    setup()
+    const wc = made[0].webContents!
+    const event = { preventDefault: vi.fn() }
+    wc.emit('will-prevent-unload', event)
+    expect(showMessageBoxSync).toHaveBeenCalledOnce()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    showMessageBoxSync.mockReturnValueOnce(0)
+    wc.emit('will-prevent-unload', event)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+  })
+
+  it('blocks non-web top-level navigation', () => {
+    setup()
+    const wc = made[0].webContents!
+    const blocked = { preventDefault: vi.fn() }
+    wc.emit('will-navigate', blocked, 'file:///tmp/test.html')
+    expect(blocked.preventDefault).toHaveBeenCalledOnce()
+    const allowed = { preventDefault: vi.fn() }
+    wc.emit('will-navigate', allowed, 'https://example.com/')
+    expect(allowed.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('parents authentication popups to the main window', () => {
+    const { win } = setup()
+    const policy = made[0].webContents!.windowOpenHandler!({ url: 'about:blank', disposition: 'new-window' })
+    expect(policy).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { parent: win } })
+  })
+})
+
+describe('ViewManager context menu tab actions', () => {
+  it('closes other tabs in the clicked account and keeps that tab active', () => {
+    const { manager, states } = setup()
+    manager.openTab('account', 'https://console.aws.amazon.com/one', true)
+    manager.openTab('account', 'https://console.aws.amazon.com/two', true)
+    const keep = made[1].webContents!
+    manager.show({ id: 'other' } as never)
+    const otherId = made[3].webContents!.id
+    manager.show({ id: 'account' } as never)
+    made[0].webContents!.emit('did-navigate', {}, 'https://console.aws.amazon.com/old')
+    manager.closeOthers(keep.id)
+    expect(states.at(-1)?.tabs.map((tab) => tab.id)).toEqual([keep.id])
+    expect(states.at(-1)?.activeTabId).toBe(keep.id)
+    expect(manager.returnUrl('account', made[0].webContents!.id)).toBeUndefined()
+    expect(manager.returnUrl('other', otherId)).toBeUndefined()
+    expect(made[3].webContents!.destroyed).toBe(false)
+  })
+
+  it('closes only tabs to the right and ignores stale or background ids', () => {
+    const { manager, states } = setup()
+    for (let i = 0; i < 3; i++) manager.openTab('account', `https://console.aws.amazon.com/${i}`, true)
+    const ids = made.slice(0, 4).map((view) => view.webContents!.id)
+    manager.closeRight(ids[1])
+    expect(states.at(-1)?.tabs.map((tab) => tab.id)).toEqual(ids.slice(0, 2))
+    expect(states.at(-1)?.activeTabId).toBe(ids[1])
+    const before = states.length
+    manager.closeRight(ids[3])
+    manager.closeOthers(999)
+    manager.show({ id: 'other' } as never)
+    manager.closeOthers(ids[0])
+    expect(states.length).toBe(before + 1)
+    expect(states.at(-2)?.tabs.map((tab) => tab.id)).toEqual(ids.slice(0, 2))
+  })
+
+  it('closes all into one fresh home tab and clears old return URLs', async () => {
+    const { manager, states } = setup()
+    manager.openTab('account', 'https://console.aws.amazon.com/one', true)
+    const ids = made.map((view) => view.webContents!.id)
+    for (const view of made) view.webContents!.emit('did-navigate', {}, `https://console.aws.amazon.com/${view.webContents!.id}`)
+    const home = 'https://us-east-1.console.aws.amazon.com/console/home?region=us-east-1'
+    manager.closeAll(ids[0], home)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(states.at(-1)?.tabs).toHaveLength(1)
+    expect(states.at(-1)?.activeTabId).toBe(made[2].webContents!.id)
+    expect(made[2].webContents!.url).toBe(home)
+    expect(states.at(-1)?.loading).toBe(true)
+    expect(ids.map((id) => manager.returnUrl('account', id))).toEqual([undefined, undefined])
+    expect(manager.returnUrl('account')).toBe(home)
+  })
+
+  it('replaces a sole tab for close all but ignores stale ids', async () => {
+    const { manager, states } = setup()
+    const id = made[0].webContents!.id
+    manager.closeAll(999, 'https://console.aws.amazon.com/')
+    expect(made).toHaveLength(1)
+    manager.closeAll(id, 'https://console.aws.amazon.com/')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(states.at(-1)?.tabs).toHaveLength(1)
+    expect(states.at(-1)?.activeTabId).not.toBe(id)
+  })
+
+  it('leaves other accounts intact during close all and rejects their ids', async () => {
+    const { manager, states } = setup()
+    const accountId = made[0].webContents!.id
+    manager.show({ id: 'other' } as never)
+    manager.openTab('other', 'https://console.aws.amazon.com/other', true)
+    const otherIds = made.slice(1).map((view) => view.webContents!.id)
+    manager.show({ id: 'account' } as never)
+    manager.closeAll(otherIds[0], 'https://console.aws.amazon.com/')
+    expect(made).toHaveLength(3)
+    manager.closeAll(accountId, 'https://console.aws.amazon.com/')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(made[1].webContents!.destroyed).toBe(false)
+    expect(made[2].webContents!.destroyed).toBe(false)
+    manager.show({ id: 'other' } as never)
+    expect(states.at(-1)?.tabs.map((tab) => tab.id)).toEqual(otherIds)
   })
 })

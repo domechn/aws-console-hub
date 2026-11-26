@@ -31,7 +31,23 @@ export interface RefreshState {
 }
 
 export function shouldRefresh(now: number, s: RefreshState): boolean {
+  if (now - s.expiresAt > REFRESH_RETRY_MS) return false
   if (s.expiresAt - now > REFRESH_LEAD_MS) return false
   if (s.lastUsedAt === undefined || now - s.lastUsedAt > REFRESH_IDLE_MS) return false
   return s.lastAttemptAt === undefined || now - s.lastAttemptAt >= REFRESH_RETRY_MS
+}
+
+/** A refresh must not re-seed a partition after its account identity changes. */
+export async function completeRefresh(
+  isCurrent: () => boolean,
+  refresh: () => Promise<boolean>,
+  cleanup: () => Promise<void>,
+  commit: () => void
+): Promise<void> {
+  const refreshed = await refresh()
+  if (!isCurrent()) {
+    await cleanup()
+    return
+  }
+  if (refreshed) commit()
 }

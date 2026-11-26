@@ -230,6 +230,29 @@ describe('read tools', () => {
     }
   })
 
+  it.each(['abort', 'error'])('stops a Logs Insights query after %s without an aborted signal', async (failure) => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const call = vi.fn(async (_service: string, action: string, _params: unknown, _region: string, signal?: AbortSignal) => {
+        if (action === 'StartQuery') return { queryId: 'q' }
+        if (action === 'StopQuery') {
+          expect(signal).toBeUndefined()
+          return {}
+        }
+        if (failure === 'error') throw new Error('poll failed')
+        return { status: 'Running' }
+      })
+      const { tools } = context(call)
+      const pending = tools.query_logs.execute('id', { logGroupNames: ['/aws/lambda/f'], query: 'fields @message' }, controller.signal)
+      const rejected = expect(pending).rejects.toThrow(failure === 'abort' ? '已停止' : 'poll failed')
+      await vi.advanceTimersByTimeAsync(1100)
+      if (failure === 'abort') controller.abort()
+      await rejected
+      expect(call.mock.calls.map((c) => c[1])).toEqual(['StartQuery', 'GetQueryResults', 'StopQuery'])
+    } finally { vi.useRealTimers() }
+  })
+
   it('passes AWS errors on with their code, bounded', async () => {
     const err = Object.assign(new Error('User is not authorized to perform: ec2:DescribeInstances'), { name: 'UnauthorizedOperation' })
     const { tools } = context(vi.fn(async () => Promise.reject(err)))
