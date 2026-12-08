@@ -9,7 +9,7 @@
 ## 功能
 
 - **多账号并行** — 每个账号独立登录状态，切换不用重新登录。没有侧栏：账号都在顶栏左上角的下拉列表里，Console 占满窗口宽度。
-- **⌘K 快速跳转** — 一个搜索框搜服务、账号和最近访问的资源。可以在查询里直接带 region 和账号，例如 `prod lambda tokyo`：在 prod 账号里打开东京区的 Lambda。
+- **⌘K 快速跳转** — 一个搜索框搜约 250 个 AWS 服务和常用子页面（服务排在最前）、最近访问的资源和账号。可以在查询里直接带 region 和账号，例如 `prod lambda tokyo`：在 prod 账号里打开东京区的 Lambda。
 - **最近访问与固定** — 在 Console 里打开的资源和页面会自动记录，常用的可以 ★ 固定。它们显示在窗口底部一条单行横向滚动的条里，尽量不占 Console 的高度；`⌘J` 可以整个隐藏。
 - **标签页** — 每个账号有自己的标签页；打开新标签页的 AWS 链接留在应用内，指向其他网站的新窗口链接交给系统浏览器。
 - **页内搜索** — `⌘F` 查找当前页面内容。
@@ -109,8 +109,8 @@ my-credential-helper --account {accountId} --role {role}
 
 - **region**：支持 id、城市名、机场码，如 `us-east-1` / `virginia` / `iad`。
 - **账号**：账号显示名或 12 位 account id。
-- **服务**：支持别名，如 `ddb` → DynamoDB，`k8s` → EKS，`cwl` → CloudWatch Logs。
-- 空查询只显示最近访问和账号。
+- **服务**：支持别名和名称首字母，如 `sm` → Secrets Manager / Systems Manager / SageMaker，`ddb` → DynamoDB，`k8s` → EKS，`cwl` → CloudWatch Logs，`ec2 vol` → EC2 Volumes。
+- 空查询显示常用服务（按你的最近访问）和最近访问的资源；输入账号名时会多出「切换账号」。
 
 ### AI 助手
 

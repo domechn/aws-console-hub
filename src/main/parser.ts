@@ -1,4 +1,4 @@
-import { SERVICES } from '../shared/catalog'
+import { PARSER_SERVICES } from '../shared/catalog'
 import type { RecentResource } from '../shared/types'
 
 export type ParsedResource = Omit<RecentResource, 'key' | 'accountId' | 'lastVisited' | 'pinned'>
@@ -194,7 +194,7 @@ export function parseConsoleUrl(raw: string): ParsedResource | null {
 
 /** Catalog label per console path segment ("vpcconsole" -> "VPC"); the first service listed wins. */
 const SERVICE_LABELS = new Map<string, string>()
-for (const s of [...SERVICES].reverse()) {
+for (const s of [...PARSER_SERVICES].reverse()) {
   SERVICE_LABELS.set(new URL(s.url('us-east-1')).pathname.split('/')[1], s.label)
 }
 

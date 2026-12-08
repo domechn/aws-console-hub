@@ -6,7 +6,7 @@
 
 - **多账号并行会话** — 每个账号独立 cookie jar，登录状态长期保留，切账号不需要重新登录。
 - **两级账号模型** — `基础账号`运行用户配置的凭证命令（`credential_process` 协议）直接拿基础凭证；日常使用的`账号`通过 `sts:AssumeRole` 从某个基础账号跳进去。
-- **⌘K 快速跳转** — 一个搜索框里同时搜 36 个 AWS 服务、所有账号、以及最近访问过的资源。支持在查询里内联 region 和账号，例如 `prod lambda tokyo` = 在名为 prod 的账号里打开东京区的 Lambda。
+- **⌘K 快速跳转** — 一个搜索框，结果分三段、共用一个键盘顺序（段标题不可选中）：「服务与功能」在前（`shared/catalog.ts` 里约 250 个 console 服务和常用子页面，最多 10 条），然后「最近访问的资源」（最多 6 条），查询匹配账号时最后是「切换账号」。服务按 `shared/fuzzy.ts` 的 `rankServices` 分档排序：别名完全匹配 > 别名前缀 > 名称前缀 > 名称首字母（`sm` → Secrets Manager / Systems Manager / SageMaker，`ddb`、`r53`）> 名称子串 > 关键词 > 子序列，同分按目录顺序。空查询时服务段是「常用」：最近访问里出现最多的服务，不足 8 个用默认列表补齐。支持在查询里内联 region 和账号，例如 `prod lambda tokyo` = 在名为 prod 的账号里打开东京区的 Lambda。`parser.ts` 只用最初的 36 个条目（`PARSER_SERVICES`）给最近访问打标签，目录扩充不影响解析结果。
 - **最近访问 / 固定资源** — 在 console 里（任意标签页）打开的资源详情页会被自动识别并记录（21 个服务，S3 bucket / Lambda function / DynamoDB table / CloudFormation stack / CloudWatch log group / EC2 instance 与 security group / EKS cluster / MSK cluster / OpenSearch domain 与 Serverless collection 等），可以固定（★）常用的。没有专门规则的 console 页面（Glue job、CloudWatch alarm、列表页……）按「服务 + 路由」记成`页面`条目，过滤参数不算在路由里。资源最多保留 500 条、页面 100 条，分开计数，页面再多也挤不掉资源；底部条不截断显示。
 - **EC2 名称补全** — 形如 `i-0abc…` 的不可读 id 会异步通过 `ec2:DescribeTags` 换成 `Name` 标签展示（每个资源每小时最多尝试一次，失败就保留原 id）。
 - **操作日志** — 每个动作（打开资源、切账号、⌘K 里搜了什么又选了什么）追加一行到 `activity.jsonl`，`npm run activity` 出摘要，喂给 AI 就能看出哪些重复操作值得做成快捷操作。详见下文。
@@ -157,8 +157,8 @@ src/
     ├── cardRules.ts       纯函数（不依赖 TypeBox）：表单值校验、正则守卫、{row} 替换、system-only 块类型
     ├── consoleUrl.ts      isConsoleUrl（两端同一份）
     ├── api.ts             window.api 的类型契约（含 window.api.ai）
-    ├── catalog.ts         36 个服务 + 15 个 region 的目录与 URL 构造
-    └── fuzzy.ts           约 40 行的模糊匹配（子串 + 子序列打分）
+    ├── catalog.ts         ⌘K 服务目录（约 250 条，前 36 条供 parser 使用）+ 15 个 region 与 URL 构造
+    └── fuzzy.ts           模糊匹配（子串 + 子序列打分）与服务分档排序 `rankServices`
 ```
 
 几个值得注意的设计点：
