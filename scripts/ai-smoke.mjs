@@ -35,7 +35,8 @@ const realLookup = dns.lookup
 dns.lookup = (host, ...rest) => (ALLOWED_HOSTS.has(host) ? realLookup(host, ...rest) : block('dns', host))
 dgram.createSocket = () => block('udp', '*')
 
-const { Type, calculateCost, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import('@earendil-works/pi-ai')
+const { calculateCost, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import('@earendil-works/pi-ai')
+const { Type } = await import('typebox')
 const { APP_IDENTITY, createAppAgent, createAppModels, testModel } = await import('../src/main/ai/providers.ts')
 const { runScript } = await import('../src/main/ai/sandbox.ts')
 const smokeModules = mkdtempSync(join(fileURLToPath(new URL('../', import.meta.url)), '.ai-smoke-modules-'))

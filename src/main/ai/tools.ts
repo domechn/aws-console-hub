@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
-import { Type, type Static, type TSchema } from '@earendil-works/pi-ai'
+import { Type, type Static, type TSchema } from 'typebox'
 import type { ApprovalView, ProposalView, QuickReply } from '../../shared/ai'
 import { ModelCardInput, type Card } from '../../shared/cards'
 import { allowKey, type ApprovalRequest, type Verdict } from './approvals'

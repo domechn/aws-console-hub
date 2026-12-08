@@ -5,7 +5,6 @@ import {
   createModels,
   createProvider,
   normalizeContext,
-  Type,
   type AuthContext,
   type ClientIdentity,
   type Model,
@@ -13,6 +12,7 @@ import {
   type MutableModels,
   type Provider
 } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { lazyApi } from '@earendil-works/pi-ai/api/lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { AMAZON_BEDROCK_MODELS } from '@earendil-works/pi-ai/providers/amazon-bedrock.models'

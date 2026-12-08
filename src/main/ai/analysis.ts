@@ -12,7 +12,8 @@
  * this prompt or this result.
  */
 import type { AgentTool } from '@earendil-works/pi-agent-core'
-import { Type, type Model, type Models, type TSchema, type Usage } from '@earendil-works/pi-ai'
+import { type Model, type Models, type Usage } from '@earendil-works/pi-ai'
+import { Type, type TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import { RISK_LABEL, type Risk } from '../../shared/ai'
 import { AnalysisResultSchema, type AnalysisResult } from '../../shared/cards'
