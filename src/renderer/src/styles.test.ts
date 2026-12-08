@@ -166,3 +166,13 @@ describe('AI panel CSS (plan ai-ux-redesign §3.18)', () => {
     expect(css).toMatch(/\.ai-message-usage \{[^}]*flex-shrink: 0;/)
   })
 })
+
+describe('account modal on short windows', () => {
+  it('is height-capped with a scrolling body and a pinned action row', () => {
+    const rule = (sel: string): string => css.match(new RegExp(`\\n${sel.replace('.', '\\.')} \\{([^}]*)\\}`))?.[1] ?? ''
+    expect(rule('.modal')).toMatch(/max-height:\s*calc\(100vh/)
+    expect(rule('.modal-body')).toMatch(/overflow-y:\s*auto/)
+    expect(rule('.modal-body')).toMatch(/min-height:\s*0/)
+    expect(rule('.modal-actions')).toMatch(/flex-shrink:\s*0/)
+  })
+})

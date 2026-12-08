@@ -742,6 +742,16 @@ button.primary:disabled {
   padding: 6px;
 }
 
+.palette-section {
+  padding: 8px 10px 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
 .palette-item {
   display: flex;
   align-items: center;
@@ -799,6 +809,10 @@ button.primary:disabled {
 .modal {
   margin-top: 14vh;
   width: 440px;
+  max-width: calc(100vw - 32px);
+  /* Never taller than the window: the body scrolls, the title and the action row stay in view. */
+  max-height: calc(100vh - 14vh - 16px);
+  box-sizing: border-box;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -807,6 +821,17 @@ button.primary:disabled {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  /* room for focus rings at the scroll edges */
+  margin: -4px;
+  padding: 4px;
 }
 
 .modal h2 {
@@ -920,6 +945,7 @@ button.primary:disabled {
 }
 
 .modal-actions {
+  flex-shrink: 0;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
